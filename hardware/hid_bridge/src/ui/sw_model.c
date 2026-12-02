@@ -1,5 +1,5 @@
 #include "sw_model.h"
-#if !defined(ARDUINO) || defined(M5_STOPWATCH)  // only the StopWatch image carries it
+#if !defined(ARDUINO) || defined(M5_STOPWATCH) || defined(HID_DUAL)  // the StopWatch image, and the default one for the fleet link (src/fleet)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

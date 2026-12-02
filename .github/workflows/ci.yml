@@ -127,7 +127,7 @@ jobs:
         run: hardware/flash.sh --abs --build-only
       - name: Host tests (bplist, GOP buffer, CLI protocol, Bonjour TXT, …)
         run: |
-          sudo apt-get install -y libmbedtls-dev
+          sudo apt-get install -y libmbedtls-dev libcjson-dev  # cJSON: the fleet link tests
           make -C hardware/tests test check-hid
 
   server:  # legacy v0.1.0 architecture, kept working

@@ -1,0 +1,243 @@
+// Host tests for the fleet link state machine (src/fleet/fleet.h): the server's commands in, the app's `picks` and
+// `ui` lines in, `btn` lines and reports out. Usage: make -C hardware/tests fleet (also part of `make test`).
+#include <stdio.h>
+#include <string.h>
+#include "../hid_bridge/src/fleet/fleet.h"
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { fails++; printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+static const char *IDLE = "{\"m\":\"idle\",\"p\":\"standby\",\"s\":0,\"l\":0,\"t\":\"\"}";
+static const char *RUN = "{\"m\":\"acting\",\"p\":\"running\",\"s\":2,\"l\":20,\"t\":\"Opening Clock\",\"e\":4}";
+static const char *HELP = "{\"m\":\"listening\",\"p\":\"help\",\"s\":3,\"l\":20,\"t\":\"Enter the code\"}";
+static const char *DONE = "{\"m\":\"success\",\"p\":\"standby\",\"f\":true,\"e\":42}";
+static const char *FAIL = "{\"m\":\"failure\",\"p\":\"standby\",\"f\":true,\"e\":7}";
+
+// An app linked, its pointer paired, idle, with three quick intents.
+static void ready(fleet *f, uint32_t now) {
+  fleet_init(f);
+  fleet_link(f, true, true, now);
+  CHECK(fleet_picks_line(f, "[\"Morning feed\",\"Post draft\",\"Like 5 posts\"]") == 3);
+  CHECK(fleet_ui_line(f, IDLE, now));
+}
+
+static void cmd(fleet_cmd *c, const char *json) { CHECK(fleet_parse_command(json, c)); }
+
+static void test_parse(void) {
+  fleet_cmd c;
+  cmd(&c, "{\"id\":\"a1\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"Morning feed\"},\"priority\":5}");
+  CHECK(c.kind == FLEET_CMD_RUN && c.n == 1 && !strcmp(c.names[0], "Morning feed") && c.stop_on_failure);
+  CHECK(c.timeout_s == FLEET_TIMEOUT_DEFAULT_S && !strcmp(c.id, "a1"));
+  cmd(&c, "{\"id\":\"a2\",\"command_type\":\"run_intents\",\"payload\":{\"names\":[\"A\",\"B\",7,\"\"],"
+          "\"stop_on_failure\":false,\"timeout_s\":3}}");
+  CHECK(c.kind == FLEET_CMD_RUN && c.n == 2 && !strcmp(c.names[1], "B") && !c.stop_on_failure && c.timeout_s == 10);
+  cmd(&c, "{\"id\":\"a3\",\"command_type\":\"run_intent\",\"payload\":\"{\\\"name\\\":\\\"X\\\"}\"}");  // payload as a string
+  CHECK(c.n == 1 && !strcmp(c.names[0], "X"));
+  cmd(&c, "{\"id\":\"a4\",\"command_type\":\"tap\",\"payload\":{\"x\":1,\"y\":2}}");
+  CHECK(c.kind == FLEET_CMD_UNKNOWN);
+  cmd(&c, "{\"id\":\"a5\",\"command_type\":\"stop\"}");
+  CHECK(c.kind == FLEET_CMD_STOP);
+  // A name longer than a pick is cut the way the app cuts it: whole UTF-8 characters within 24 bytes.
+  cmd(&c, "{\"id\":\"a6\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"打开设置然后发送消息给张三\"}}");
+  CHECK(strlen(c.names[0]) == 24);
+  CHECK(!fleet_parse_command("{\"command_type\":\"stop\"}", &c));  // no id: nothing to ack
+  CHECK(!fleet_parse_command("not json", &c));
+}
+
+static void test_ready_reasons(void) {
+  fleet f;
+  const char *why;
+  fleet_init(&f);
+  CHECK(!fleet_ready(&f, 0, &why) && strstr(why, "not connected"));
+  fleet_link(&f, true, false, 0);
+  CHECK(!fleet_ready(&f, 0, &why) && strstr(why, "no run state"));
+  fleet_ui_line(&f, IDLE, 0);
+  CHECK(!fleet_ready(&f, 0, &why) && strstr(why, "pointer"));
+  fleet_link(&f, true, true, 0);
+  CHECK(!fleet_ready(&f, 0, &why) && strstr(why, "quick intents"));
+  fleet_picks_line(&f, "[\"A\"]");
+  CHECK(fleet_ready(&f, 0, &why) && !*why);
+  CHECK(!fleet_ready(&f, SW_STALE_MS + 1, &why));  // the app went quiet
+  fleet_ui_line(&f, RUN, 100);
+  CHECK(!fleet_ready(&f, 100, &why) && strstr(why, "running a task"));
+  fleet_link(&f, false, true, 200);  // the app's link went: its picks went with it
+  fleet_link(&f, true, true, 300);
+  fleet_ui_line(&f, IDLE, 300);
+  CHECK(!fleet_ready(&f, 300, &why) && strstr(why, "quick intents"));
+}
+
+static void test_run_one(void) {
+  fleet f;
+  fleet_cmd c;
+  char line[48], st[16], res[1024], err[160];
+  ready(&f, 0);
+  cmd(&c, "{\"id\":\"c1\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"post DRAFT\"}}");  // any case
+  CHECK(fleet_start(&f, &c, 0, err, sizeof err) && fleet_busy(&f));
+  CHECK(fleet_tick(&f, 10, line, sizeof line) && !strcmp(line, "btn run 1"));
+  CHECK(!fleet_take_report(&f, 10, st, sizeof st, res, sizeof res));  // nothing to say until it runs
+  CHECK(!fleet_tick(&f, 20, line, sizeof line));
+  fleet_ui_line(&f, RUN, 1000);
+  CHECK(fleet_take_report(&f, 1000, st, sizeof st, res, sizeof res) && !strcmp(st, "running"));
+  CHECK(strstr(res, "\"status\":\"running\""));
+  fleet_ui_line(&f, HELP, 5000);
+  CHECK(fleet_take_report(&f, 5000, st, sizeof st, res, sizeof res) && strstr(res, "\"help\":true"));
+  fleet_ui_line(&f, RUN, 9000);
+  fleet_ui_line(&f, DONE, 43000);
+  fleet_answer_line(&f, "Posted the \"draft\"", false);
+  fleet_answer_line(&f, " to 3 accounts", true);
+  CHECK(fleet_take_report(&f, 43000, st, sizeof st, res, sizeof res) && !strcmp(st, "running"));
+  CHECK(!fleet_tick(&f, 43000 + FLEET_ANSWER_MS - 1, line, sizeof line) && fleet_busy(&f));
+  fleet_tick(&f, 43000 + FLEET_ANSWER_MS, line, sizeof line);
+  CHECK(fleet_take_report(&f, 46000, st, sizeof st, res, sizeof res) && !strcmp(st, "success"));
+  CHECK(strstr(res, "\"seconds\":42") && strstr(res, "\"answer\":\"Posted the \\\"draft\\\" to 3 accounts\""));
+  CHECK(!fleet_busy(&f));
+  CHECK(fleet_ready(&f, 46000, NULL));
+}
+
+static void test_series_and_failure(void) {
+  fleet f;
+  fleet_cmd c;
+  char line[48], st[16], res[1024], err[160];
+  ready(&f, 0);
+  cmd(&c, "{\"id\":\"c2\",\"command_type\":\"run_intents\",\"payload\":{\"names\":[\"Morning feed\",\"Like 5 posts\",\"Post draft\"]}}");
+  CHECK(fleet_start(&f, &c, 0, err, sizeof err));
+  CHECK(fleet_tick(&f, 0, line, sizeof line) && !strcmp(line, "btn run 0"));
+  fleet_ui_line(&f, RUN, 100);
+  fleet_ui_line(&f, DONE, 200);
+  CHECK(fleet_take_report(&f, 200, st, sizeof st, res, sizeof res) && !strcmp(st, "running"));
+  // The next one waits for the app to be idle again.
+  CHECK(!fleet_tick(&f, 300, line, sizeof line));
+  fleet_ui_line(&f, IDLE, 400);
+  CHECK(!fleet_tick(&f, 200 + FLEET_GAP_MS - 1, line, sizeof line));
+  CHECK(fleet_tick(&f, 200 + FLEET_GAP_MS, line, sizeof line) && !strcmp(line, "btn run 2"));
+  fleet_ui_line(&f, RUN, 3500);
+  fleet_ui_line(&f, FAIL, 3600);
+  fleet_tick(&f, 3600 + FLEET_ANSWER_MS, line, sizeof line);
+  fleet_take_report(&f, 9000, st, sizeof st, res, sizeof res);  // the running one first
+  CHECK(fleet_take_report(&f, 9000, st, sizeof st, res, sizeof res) || !strcmp(st, "failed"));
+  CHECK(!strcmp(st, "failed") && strstr(res, "\"status\":\"skipped\"") && strstr(res, "reported the task failed"));
+  CHECK(!fleet_busy(&f));
+
+  // Without stop_on_failure the series goes on.
+  ready(&f, 0);
+  cmd(&c, "{\"id\":\"c3\",\"command_type\":\"run_intents\",\"payload\":{\"names\":[\"Nope\",\"Morning feed\"],\"stop_on_failure\":false}}");
+  CHECK(fleet_start(&f, &c, 0, err, sizeof err));
+  CHECK(!fleet_tick(&f, 0, line, sizeof line));  // "Nope" is not a pick: failed at once
+  CHECK(strstr(f.items[0].error, "not among") && strstr(f.items[0].error, "'Morning feed'"));
+  CHECK(!fleet_tick(&f, 1, line, sizeof line));  // the gap between intents
+  CHECK(fleet_tick(&f, FLEET_GAP_MS, line, sizeof line) && !strcmp(line, "btn run 0"));
+}
+
+static void test_timeouts(void) {
+  fleet f;
+  fleet_cmd c;
+  char line[48], st[16], res[1024], err[160];
+  // The app never starts the run.
+  ready(&f, 0);
+  cmd(&c, "{\"id\":\"t1\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"Morning feed\"}}");
+  fleet_start(&f, &c, 0, err, sizeof err);
+  fleet_tick(&f, 0, line, sizeof line);
+  for (uint32_t t = 4000; t <= FLEET_START_MS; t += 4000) fleet_ui_line(&f, IDLE, t);
+  fleet_tick(&f, FLEET_START_MS, line, sizeof line);
+  CHECK(f.items[0].state == FLEET_FAILED && strstr(f.items[0].error, "did not start"));
+
+  // A run longer than its timeout is stopped.
+  ready(&f, 0);
+  cmd(&c, "{\"id\":\"t2\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"Morning feed\",\"timeout_s\":60}}");
+  fleet_start(&f, &c, 0, err, sizeof err);
+  fleet_tick(&f, 0, line, sizeof line);
+  fleet_ui_line(&f, RUN, 1000);
+  for (uint32_t t = 5000; t < 61000; t += 5000) { fleet_ui_line(&f, RUN, t); CHECK(!fleet_tick(&f, t, line, sizeof line)); }
+  fleet_ui_line(&f, RUN, 61000);
+  CHECK(fleet_tick(&f, 61000, line, sizeof line) && !strcmp(line, "btn stop"));
+  CHECK(strstr(f.items[0].error, "timed out after 60 s"));
+
+  // The app goes quiet mid-run (iOS suspended it).
+  ready(&f, 0);
+  fleet_start(&f, &c, 0, err, sizeof err);
+  fleet_tick(&f, 0, line, sizeof line);
+  fleet_ui_line(&f, RUN, 1000);
+  fleet_tick(&f, 1000 + SW_STALE_MS, line, sizeof line);
+  CHECK(strstr(f.items[0].error, "stopped sending updates"));
+
+  // The app's link drops.
+  ready(&f, 0);
+  fleet_start(&f, &c, 0, err, sizeof err);
+  fleet_tick(&f, 0, line, sizeof line);
+  fleet_ui_line(&f, RUN, 1000);
+  fleet_link(&f, false, false, 2000);
+  fleet_tick(&f, 2000, line, sizeof line);
+  CHECK(fleet_take_report(&f, 2000, st, sizeof st, res, sizeof res) && !strcmp(st, "failed") && strstr(res, "dropped"));
+}
+
+static void test_cancel_and_stop(void) {
+  fleet f;
+  fleet_cmd c;
+  char line[48], st[16], res[1024], err[160];
+  ready(&f, 0);
+  cmd(&c, "{\"id\":\"k1\",\"command_type\":\"run_intents\",\"payload\":{\"names\":[\"Morning feed\",\"Post draft\"]}}");
+  fleet_start(&f, &c, 0, err, sizeof err);
+  fleet_tick(&f, 0, line, sizeof line);
+  fleet_ui_line(&f, RUN, 100);
+  fleet_cancel(&f);
+  CHECK(fleet_tick(&f, 200, line, sizeof line) && !strcmp(line, "btn stop"));
+  CHECK(fleet_take_report(&f, 200, st, sizeof st, res, sizeof res) && !strcmp(st, "failed") && strstr(res, "cancelled"));
+  CHECK(strstr(res, "\"skipped\""));
+
+  // A stop command while the phone runs something: `btn stop`, then success.
+  ready(&f, 0);
+  fleet_ui_line(&f, RUN, 100);
+  cmd(&c, "{\"id\":\"k2\",\"command_type\":\"stop\"}");
+  CHECK(fleet_start(&f, &c, 100, err, sizeof err));
+  CHECK(fleet_tick(&f, 100, line, sizeof line) && !strcmp(line, "btn stop"));
+  CHECK(fleet_take_report(&f, 100, st, sizeof st, res, sizeof res) && !strcmp(st, "success") && strstr(res, "\"stopped\":true"));
+
+  // Refused: unknown command types, an empty run, a second command while busy.
+  ready(&f, 0);
+  cmd(&c, "{\"id\":\"k3\",\"command_type\":\"tap\",\"payload\":{\"x\":1}}");
+  CHECK(!fleet_start(&f, &c, 0, err, sizeof err) && strstr(err, "unsupported"));
+  cmd(&c, "{\"id\":\"k4\",\"command_type\":\"run_intent\",\"payload\":{}}");
+  CHECK(!fleet_start(&f, &c, 0, err, sizeof err) && strstr(err, "no intent name"));
+  cmd(&c, "{\"id\":\"k5\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"Morning feed\"}}");
+  CHECK(fleet_start(&f, &c, 0, err, sizeof err));
+  CHECK(!fleet_start(&f, &c, 0, err, sizeof err) && strstr(err, "busy"));
+}
+
+static void test_json(void) {
+  fleet f;
+  char out[600];
+  ready(&f, 0);
+  fleet_state_json(&f, 0, out, sizeof out);
+  CHECK(!strcmp(out, "{\"ready\":true,\"app\":1,\"hid\":1,\"why\":\"\",\"intents\":[\"Morning feed\",\"Post draft\",\"Like 5 posts\"]}"));
+  char s[32];
+  fleet_json_str(s, sizeof s, "a\"b\\c\n\x01");
+  CHECK(!strcmp(s, "\"a\\\"b\\\\c\\n\\u0001\""));
+  CHECK(fleet_json_str(s, 4, "abcdef") == 8 && !strcmp(s, "\"ab"));  // cut, returns the full length
+  char cut[8];
+  fleet_cut("héllo", cut, 3);
+  CHECK(!strcmp(cut, "hé"));
+  fleet_cut("hé", cut, 2);
+  CHECK(!strcmp(cut, "h"));
+  // A long state still ends as JSON when it fits, and never overruns when it does not.
+  fleet_cmd c;
+  char err[160];
+  cmd(&c, "{\"id\":\"j1\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"Morning feed\"}}");
+  fleet_start(&f, &c, 0, err, sizeof err);
+  size_t need = fleet_state_json(&f, 0, out, sizeof out);
+  CHECK(need < sizeof out && strstr(out, "\"run\":{\"command_id\":\"j1\",\"state\":\"waiting\""));
+  char small[20];
+  CHECK(fleet_state_json(&f, 0, small, sizeof small) == need && strlen(small) == sizeof small - 1);
+}
+
+int main(void) {
+  test_parse();
+  test_ready_reasons();
+  test_run_one();
+  test_series_and_failure();
+  test_timeouts();
+  test_cancel_and_stop();
+  test_json();
+  if (fails) { printf("%d fleet checks failed\n", fails); return 1; }
+  puts("fleet: all tests passed");
+  return 0;
+}

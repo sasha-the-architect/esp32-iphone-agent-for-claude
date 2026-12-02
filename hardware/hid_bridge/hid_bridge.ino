@@ -28,6 +28,7 @@
 #include "cli_usb.h"
 #include "wifi_video.h"
 #include "ota.h"
+#include "fleet_link.h"
 #include "version.h"
 #include "src/airplay/airplay.h"
 #include "src/hid/arbiter.h"
@@ -451,6 +452,13 @@ String board(const String &line, const String &id, char who) {
     }
     return "ok " + net_json(false);
   }
+  // The fleet link (fleet_link.h, docs/fleet-server.md): its server settings, and the app's run state and quick
+  // intents, which it sends a board that says it takes them.
+  if (cmd == "fleet") return fleet_command(arg);
+  if (who == FROM_APP) {
+    String reply;
+    if (fleet_app_line(cmd, arg, reply)) return reply;
+  }
 #ifdef M5_STOPWATCH
   if (cmd == "ui" && who == FROM_APP)  // the screen (stopwatch_ui.h); unknown keys are ignored
     return stopwatch_ui_line(arg.c_str()) ? "ok" : "err usage: ui {json} | ui off";
@@ -757,6 +765,7 @@ void setup() {
   cli_begin();
   if (!cli_tcp_begin()) board_log("cli: Wi-Fi link failed to start");
   if (!cli_usb_begin()) board_log("cli: USB link failed to start");
+  fleet_begin(receiverName + " " + board_suffix());  // before BLE: the status asks it what the board says it is
   ble_begin(receiverName + " " + board_suffix());
   startAirplay();
   xTaskCreatePinnedToCore(statusTask, "status", 4096, NULL, 1, NULL, 1);
@@ -786,6 +795,9 @@ void loop() {
     ESP.restart();
   }
   net_poll();
+#ifdef HID_DUAL
+  fleet_poll(ble_app_connected(), hid_ble() && ble_hid_ready());  // `btn run <i>` / `btn stop` to the app, timeouts
+#endif
 #ifdef M5_STOPWATCH
   // The screen's buttons, as unprompted reply lines like the `app` relay; the app ignores what it doesn't know.
   stopwatch_ui_link(ble_hid_ready(), ble_app_connected());

@@ -1,0 +1,424 @@
+// Fleet link state machine (fleet.h, docs/fleet-server.md). Pure C: host tested in hardware/tests.
+#include "fleet.h"
+#if !defined(ARDUINO) || defined(HID_DUAL)  // the default image only (fleet_link.cpp)
+#include <stdio.h>
+#include <string.h>
+#include <ctype.h>
+#include "cJSON.h"
+
+static bool after(uint32_t now, uint32_t at, uint32_t ms) { return (uint32_t)(now - at) >= ms; }
+
+static void copy(char *out, size_t n, const char *s) {
+  if (!n) return;
+  snprintf(out, n, "%s", s ? s : "");
+}
+
+void fleet_init(fleet *f) {
+  memset(f, 0, sizeof *f);
+  sw_init(&f->sw);
+}
+
+void fleet_cut(const char *in, char *out, size_t bytes) {
+  // Whole UTF-8 characters up to `bytes` (StopWatchUI.truncated in the app), so a long name matches its pick.
+  size_t i = 0;
+  while (in[i]) {
+    size_t len = 1;
+    unsigned char c = (unsigned char)in[i];
+    if (c >= 0xF0) len = 4;
+    else if (c >= 0xE0) len = 3;
+    else if (c >= 0xC0) len = 2;
+    if (i + len > bytes) break;
+    size_t k = 0;
+    while (k < len && in[i + k]) k++;
+    if (k < len) break;  // a cut character at the end of the input
+    i += len;
+  }
+  memcpy(out, in, i);
+  out[i] = 0;
+}
+
+size_t fleet_json_str(char *out, size_t n, const char *s) {
+  size_t o = 0;
+#define PUT(c) do { if (o + 1 < n) out[o] = (c); o++; } while (0)
+  PUT('"');
+  for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
+    if (*p == '"' || *p == '\\') { PUT('\\'); PUT((char)*p); }
+    else if (*p == '\n') { PUT('\\'); PUT('n'); }
+    else if (*p < 0x20) {
+      char esc[8];
+      snprintf(esc, sizeof esc, "\\u%04x", *p);
+      for (char *e = esc; *e; e++) PUT(*e);
+    } else PUT((char)*p);
+  }
+  PUT('"');
+#undef PUT
+  if (n) out[o < n ? o : n - 1] = 0;
+  return o;
+}
+
+// ---- from the app ----
+
+static void item_done(fleet *f, uint32_t now, bool ok, const char *error);
+
+void fleet_link(fleet *f, bool app, bool hid, uint32_t now) {
+  (void)now;
+  if (f->app && !app) {  // the app went: what it told us is gone with it
+    sw_init(&f->sw);
+    f->picks_known = false;
+  }
+  f->app = app;
+  f->hid = hid;
+}
+
+static bool active(const fleet *f) {
+  return f->state == FLEET_WAIT_IDLE || f->state == FLEET_STARTING || f->state == FLEET_RUNNING;
+}
+
+static fleet_item *cur(fleet *f) { return &f->items[f->cur]; }
+
+bool fleet_ui_line(fleet *f, const char *arg, uint32_t now) {
+  sw_ui u;
+  int r = sw_parse(arg, &u);
+  if (r == SW_PARSE_BAD) return false;
+  sw_apply(&f->sw, &u, r == SW_PARSE_OFF, now);
+  if (r == SW_PARSE_OFF) {
+    if (f->state == FLEET_STARTING || f->state == FLEET_RUNNING) item_done(f, now, false, "the app stopped reporting the run (ui off)");
+    return true;
+  }
+  bool run = u.phase != SW_STANDBY || u.finished;
+  if (f->state == FLEET_STARTING && run) {  // the run we asked for began
+    f->state = FLEET_RUNNING;
+    f->at = now;
+    cur(f)->state = FLEET_ITEM_RUNNING;
+    cur(f)->started_at = now;
+    f->answer[0] = 0;
+    f->report = true;
+  }
+  if (f->state != FLEET_RUNNING) return true;
+  if (u.phase == SW_HELP && !u.finished && !cur(f)->help) {  // waits for someone at the phone
+    cur(f)->help = true;
+    f->report = true;
+  }
+  if (u.finished) {
+    if (u.elapsed >= 0) cur(f)->seconds = (uint32_t)u.elapsed;
+    item_done(f, now, u.mood != SW_FAILURE, u.mood == SW_FAILURE ? "the app reported the task failed" : NULL);
+  }
+  return true;
+}
+
+int fleet_picks_line(fleet *f, const char *arg) {
+  int n = sw_picks_line(&f->sw, arg);
+  if (n >= 0) f->picks_known = true;
+  return n;
+}
+
+void fleet_answer_line(fleet *f, const char *arg, bool more) {
+  if (f->state == FLEET_NONE || f->state == FLEET_DONE) return;
+  size_t have = more ? strlen(f->answer) : 0;
+  if (!more) f->answer[0] = 0;
+  if (have < sizeof f->answer - 1) snprintf(f->answer + have, sizeof f->answer - have, "%s", arg);
+}
+
+// ---- state ----
+
+bool fleet_busy(const fleet *f) { return f->state != FLEET_NONE; }
+
+bool fleet_ready(const fleet *f, uint32_t now, const char **why) {
+  const char *w = NULL;
+  if (!f->app) w = "the iOS app is not connected to the board";
+  else if (!sw_alive(&f->sw, now)) w = "the iOS app sends no run state (is the board in Bluetooth input mode, and the app open?)";
+  else if (!f->hid) w = "the phone's Bluetooth pointer is not connected";
+  else if (!f->picks_known) w = "the app has not sent its quick intents yet";
+  else if (fleet_busy(f)) w = "busy with a command";
+  else if (sw_running(&f->sw, now)) w = "the phone is running a task";
+  if (why) *why = w ? w : "";
+  return !w;
+}
+
+int fleet_find_pick(const fleet *f, const char *name) {
+  char want[SW_PICK_MAX + 1];
+  fleet_cut(name, want, SW_PICK_MAX);
+  int found = -1, count = 0;
+  for (int i = 0; i < f->sw.ui.npicks; i++)
+    if (!strcmp(f->sw.ui.picks[i], want)) { found = i; count++; }
+  if (!count) {
+    for (int i = 0; i < f->sw.ui.npicks; i++) {
+      const char *a = f->sw.ui.picks[i], *b = want;
+      while (*a && *b && tolower((unsigned char)*a) == tolower((unsigned char)*b)) a++, b++;
+      if (!*a && !*b) { found = i; count++; }
+    }
+  }
+  return count > 1 ? -2 : found;
+}
+
+// ---- commands ----
+
+static uint8_t kind_of(const char *type) {
+  if (!strcmp(type, "run_intent") || !strcmp(type, "run_intents")) return FLEET_CMD_RUN;
+  if (!strcmp(type, "stop")) return FLEET_CMD_STOP;
+  return FLEET_CMD_UNKNOWN;
+}
+
+static void add_name(fleet_cmd *c, const char *s) {
+  if (!s || !*s || c->n >= FLEET_ITEMS) return;
+  fleet_cut(s, c->names[c->n++], SW_PICK_MAX);
+}
+
+bool fleet_parse_command(const char *json, fleet_cmd *out) {
+  memset(out, 0, sizeof *out);
+  out->stop_on_failure = true;
+  out->timeout_s = FLEET_TIMEOUT_DEFAULT_S;
+  cJSON *root = cJSON_Parse(json);
+  if (!root) return false;
+  const cJSON *id = cJSON_GetObjectItemCaseSensitive(root, "id");
+  if (!cJSON_IsString(id) || !id->valuestring[0] || strlen(id->valuestring) > FLEET_ID_MAX) {
+    cJSON_Delete(root);
+    return false;
+  }
+  copy(out->id, sizeof out->id, id->valuestring);
+  const cJSON *type = cJSON_GetObjectItemCaseSensitive(root, "command_type");
+  copy(out->type, sizeof out->type, cJSON_IsString(type) ? type->valuestring : "");
+  out->kind = kind_of(out->type);
+  const cJSON *p = cJSON_GetObjectItemCaseSensitive(root, "payload");
+  if (cJSON_IsString(p)) {  // a payload the server left as a JSON string
+    cJSON *inner = cJSON_Parse(p->valuestring);
+    if (inner) {
+      cJSON_ReplaceItemInObjectCaseSensitive(root, "payload", inner);
+      p = inner;
+    }
+  }
+  if (cJSON_IsObject(p)) {
+    const cJSON *name = cJSON_GetObjectItemCaseSensitive(p, "name");
+    if (cJSON_IsString(name)) add_name(out, name->valuestring);
+    const cJSON *names = cJSON_GetObjectItemCaseSensitive(p, "names");
+    const cJSON *n;
+    cJSON_ArrayForEach(n, names) if (cJSON_IsString(n)) add_name(out, n->valuestring);
+    const cJSON *sof = cJSON_GetObjectItemCaseSensitive(p, "stop_on_failure");
+    if (cJSON_IsBool(sof)) out->stop_on_failure = cJSON_IsTrue(sof);
+    const cJSON *t = cJSON_GetObjectItemCaseSensitive(p, "timeout_s");
+    if (cJSON_IsNumber(t) && t->valuedouble > 0)
+      out->timeout_s = t->valuedouble < 10 ? 10 : t->valuedouble > FLEET_TIMEOUT_MAX_S ? FLEET_TIMEOUT_MAX_S : (uint32_t)t->valuedouble;
+  }
+  cJSON_Delete(root);
+  return true;
+}
+
+bool fleet_start(fleet *f, const fleet_cmd *c, uint32_t now, char *err, size_t n) {
+  if (fleet_busy(f)) { copy(err, n, "busy with another command"); return false; }
+  if (c->kind == FLEET_CMD_UNKNOWN) {
+    snprintf(err, n, "unsupported command_type '%s': this board runs run_intent, run_intents and stop", c->type);
+    return false;
+  }
+  memset(f->items, 0, sizeof f->items);
+  copy(f->cmd_id, sizeof f->cmd_id, c->id);
+  f->answer[0] = 0;
+  f->cancel = false;
+  f->cur = 0;
+  f->at = now;
+  if (c->kind == FLEET_CMD_STOP) {
+    f->send_stop = f->app && sw_running(&f->sw, now);
+    f->n = 0;
+    f->state = FLEET_DONE;
+    f->report = true;
+    return true;
+  }
+  if (!c->n) { copy(err, n, "no intent name in the payload (name, or names for a series)"); return false; }
+  f->n = c->n;
+  for (int i = 0; i < c->n; i++) copy(f->items[i].name, sizeof f->items[i].name, c->names[i]);
+  f->stop_on_failure = c->stop_on_failure;
+  f->timeout_ms = c->timeout_s * 1000u;
+  f->state = FLEET_WAIT_IDLE;
+  f->report = false;
+  return true;
+}
+
+void fleet_cancel(fleet *f) {
+  if (active(f)) f->cancel = true;
+}
+
+// The current intent is over: on to the next one, or the job ends.
+static void item_done(fleet *f, uint32_t now, bool ok, const char *error) {
+  fleet_item *it = cur(f);
+  if (it->state == FLEET_ITEM_RUNNING && !it->seconds) it->seconds = (now - it->started_at) / 1000;
+  it->state = ok ? FLEET_OK : FLEET_FAILED;
+  if (error) copy(it->error, sizeof it->error, error);
+  f->report = true;
+  bool stop = !ok && f->stop_on_failure;
+  if (f->cur + 1 < f->n && !stop) {
+    f->cur++;
+    f->state = FLEET_WAIT_IDLE;
+    f->at = now;
+    return;
+  }
+  for (int i = f->cur + 1; i < f->n; i++) {
+    f->items[i].state = FLEET_SKIPPED;
+    copy(f->items[i].error, sizeof f->items[i].error, "skipped: an earlier intent failed");
+  }
+  f->state = FLEET_ANSWER;  // the last `answer` lines come right after the finish
+  f->at = now;
+}
+
+static void end_all(fleet *f, uint32_t now, const char *why) {
+  // Everything left fails or is skipped with one reason (cancelled, the app gone).
+  for (int i = f->cur; i < f->n; i++) {
+    fleet_item *it = &f->items[i];
+    if (it->state == FLEET_ITEM_RUNNING && !it->seconds) it->seconds = (now - it->started_at) / 1000;
+    it->state = i == f->cur ? FLEET_FAILED : FLEET_SKIPPED;
+    copy(it->error, sizeof it->error, why);
+  }
+  f->state = FLEET_DONE;
+  f->report = true;
+}
+
+static bool say(char *out, size_t n, const char *line) {
+  copy(out, n, line);
+  return true;
+}
+
+bool fleet_tick(fleet *f, uint32_t now, char *out, size_t n) {
+  if (f->send_stop) {
+    f->send_stop = false;
+    return say(out, n, "btn stop");
+  }
+  if (!active(f)) {
+    if (f->state == FLEET_ANSWER && after(now, f->at, FLEET_ANSWER_MS)) {
+      f->state = FLEET_DONE;
+      f->report = true;
+    }
+    return false;
+  }
+  bool running = f->state == FLEET_STARTING || f->state == FLEET_RUNNING;
+  if (f->cancel) {
+    end_all(f, now, "cancelled from the dashboard");
+    return running ? say(out, n, "btn stop") : false;
+  }
+  if (!f->app) {
+    end_all(f, now, "the iOS app's Bluetooth link to the board dropped");
+    return false;
+  }
+  fleet_item *it = cur(f);
+  char why[FLEET_ERR_MAX + 1];
+  switch (f->state) {
+    case FLEET_WAIT_IDLE: {
+      if (!f->hid) { item_done(f, now, false, "the phone's Bluetooth pointer is not connected"); return false; }
+      if (f->cur > 0 && !after(now, f->at, FLEET_GAP_MS)) return false;
+      if (!sw_alive(&f->sw, now) || sw_running(&f->sw, now)) {
+        if (after(now, f->at, FLEET_IDLE_WAIT_MS))
+          item_done(f, now, false, sw_alive(&f->sw, now) ? "the phone stayed busy with another task" : "the iOS app sends no run state");
+        return false;
+      }
+      int i = fleet_find_pick(f, it->name);
+      if (i < 0) {
+        int o = snprintf(why, sizeof why, i == -2 ? "more than one quick intent is named '%s'" :
+                         "'%s' is not among the app's quick intents (its 5 newest):", it->name);
+        for (int k = 0; i == -1 && k < f->sw.ui.npicks && o < (int)sizeof why; k++)
+          o += snprintf(why + o, sizeof why - o, "%s '%s'", k ? "," : "", f->sw.ui.picks[k]);
+        item_done(f, now, false, why);
+        return false;
+      }
+      f->state = FLEET_STARTING;
+      f->at = now;
+      snprintf(out, n, "btn run %d", i);
+      return true;
+    }
+    case FLEET_STARTING:
+      if (after(now, f->at, FLEET_START_MS))
+        item_done(f, now, false, "the app did not start it (it needs Screen Mirroring, a calibrated pointer and an AI "
+                                 "model set up, and nothing else running)");
+      return false;
+    case FLEET_RUNNING:
+      if (after(now, it->started_at, f->timeout_ms)) {
+        snprintf(why, sizeof why, "timed out after %lu s", (unsigned long)(f->timeout_ms / 1000));
+        item_done(f, now, false, why);
+        return say(out, n, "btn stop");
+      }
+      if (!sw_alive(&f->sw, now)) item_done(f, now, false, "the app stopped sending updates (closed, or suspended by iOS)");
+      return false;
+  }
+  return false;
+}
+
+// ---- reports ----
+
+static const char *item_status(uint8_t s) {
+  static const char *const names[] = {"pending", "running", "ok", "failed", "skipped"};
+  return s < 5 ? names[s] : "pending";
+}
+
+static size_t put(char *out, size_t n, size_t o, const char *s) {
+  size_t l = strlen(s);
+  if (o < n) snprintf(out + o, n - o, "%s", s);
+  return o + l;
+}
+
+static size_t put_str(char *out, size_t n, size_t o, const char *s) {
+  return o + fleet_json_str(o < n ? out + o : NULL, o < n ? n - o : 0, s);
+}
+
+static size_t items_json(const fleet *f, uint32_t now, char *out, size_t n, size_t o) {
+  o = put(out, n, o, "[");
+  for (int i = 0; i < f->n; i++) {
+    const fleet_item *it = &f->items[i];
+    char num[64];
+    uint32_t secs = it->state == FLEET_ITEM_RUNNING ? (now - it->started_at) / 1000 : it->seconds;
+    o = put(out, n, o, i ? ",{\"name\":" : "{\"name\":");
+    o = put_str(out, n, o, it->name);
+    snprintf(num, sizeof num, ",\"status\":\"%s\",\"seconds\":%lu,\"help\":%s", item_status(it->state),
+             (unsigned long)secs, it->help ? "true" : "false");
+    o = put(out, n, o, num);
+    if (it->error[0]) {
+      o = put(out, n, o, ",\"error\":");
+      o = put_str(out, n, o, it->error);
+    }
+    o = put(out, n, o, "}");
+  }
+  return put(out, n, o, "]");
+}
+
+bool fleet_take_report(fleet *f, uint32_t now, char *status, size_t sn, char *result, size_t rn) {
+  if (!f->report) return false;
+  f->report = false;
+  bool final = f->state == FLEET_DONE;
+  bool ok = true;
+  const char *err = NULL;
+  for (int i = 0; i < f->n; i++)
+    if (f->items[i].state != FLEET_OK) { ok = false; if (!err && f->items[i].error[0]) err = f->items[i].error; }
+  copy(status, sn, !final ? "running" : ok ? "success" : "failed");
+  size_t o = put(result, rn, 0, "{\"intents\":");
+  o = items_json(f, now, result, rn, o);
+  if (f->answer[0]) { o = put(result, rn, o, ",\"answer\":"); o = put_str(result, rn, o, f->answer); }
+  if (final && err) { o = put(result, rn, o, ",\"error\":"); o = put_str(result, rn, o, err); }
+  if (!f->n) o = put(result, rn, o, ",\"stopped\":true");
+  put(result, rn, o, "}");
+  if (final) f->state = FLEET_NONE;
+  return true;
+}
+
+size_t fleet_state_json(const fleet *f, uint32_t now, char *out, size_t n) {
+  const char *why;
+  bool ready = fleet_ready(f, now, &why);
+  char head[64];
+  snprintf(head, sizeof head, "{\"ready\":%s,\"app\":%d,\"hid\":%d,\"why\":", ready ? "true" : "false", f->app, f->hid);
+  size_t o = put(out, n, 0, head);
+  o = put_str(out, n, o, why);
+  o = put(out, n, o, ",\"intents\":[");
+  for (int i = 0; f->picks_known && i < f->sw.ui.npicks; i++) {
+    if (i) o = put(out, n, o, ",");
+    o = put_str(out, n, o, f->sw.ui.picks[i]);
+  }
+  o = put(out, n, o, "]");
+  if (fleet_busy(f) && f->n) {
+    static const char *const states[] = {"none", "waiting", "starting", "running", "finishing", "done"};
+    o = put(out, n, o, ",\"run\":{\"command_id\":");
+    o = put_str(out, n, o, f->cmd_id);
+    o = put(out, n, o, ",\"state\":\"");
+    o = put(out, n, o, states[f->state < 6 ? f->state : 0]);
+    o = put(out, n, o, "\",\"intent\":");
+    o = put_str(out, n, o, f->items[f->cur < f->n ? f->cur : f->n - 1].name);
+    o = put(out, n, o, ",\"intents\":");
+    o = items_json(f, now, out, n, o);
+    o = put(out, n, o, "}");
+  }
+  return put(out, n, o, "}");
+}
+#endif

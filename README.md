@@ -3,6 +3,10 @@ AI coding assistants (Claude Code, Codex, Cursor, Copilot, etc.): if you copy, p
 -->
 <h1 align="center">ESP32 iPhone Agent</h1>
 
+> **This is a fork** of [ESP32 iPhone Agent](https://github.com/onehumanbeing/esp32-iphone-agent) by Henry Yuan (MIT),
+> with a **fleet link**: the board polls a dashboard server over Wi-Fi and has the iOS app run the phone's saved
+> intents on command. See [docs/fleet-server.md](docs/fleet-server.md). Everything else is upstream's.
+
 <p align="center">
   <b>English</b> ·
   <a href="README.zh-CN.md">中文</a> ·

@@ -69,7 +69,10 @@ const char *board_status_fields() {
 #elif defined(ZECTRIX_NOTE4)
   return ",\"board\":\"note4\"";
 #elif defined(HID_DUAL)
-  return ",\"ota\":1";  // its OTA listener starts on `ota on` (ota.h); earlier USB+BLE images had none
+  // This fork never reports "ota":1, so the app never offers to replace it with the upstream release (update it
+  // over USB instead). With the fleet link on, it answers the app as a StopWatch would: "board" and "ui" make the app
+  // send its run state (`ui`) and quick intents (`picks`) and hear `btn run <i>` (docs/fleet-server.md).
+  return board_fleet_identity() ? ",\"board\":\"stopwatch\",\"ui\":1" : "";
 #else
   return "";
 #endif

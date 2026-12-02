@@ -1,0 +1,398 @@
+// Fleet link (fleet_link.h, docs/fleet-server.md): HTTPS to the dashboard server, the app's `ui`/`picks` lines in,
+// `btn` lines out. The state machine is src/fleet/fleet.c (host tested); this file is the Wi-Fi and the task.
+#include "fleet_link.h"
+#include "board_support.h"
+
+#ifdef HID_DUAL
+#include <new>
+#include <stdarg.h>
+#include <Preferences.h>
+#include <HTTPClient.h>
+#include <NetworkClientSecure.h>
+#include <freertos/semphr.h>
+#include <freertos/idf_additions.h>
+#include <esp_heap_caps.h>
+#include "mbedtls/platform.h"
+#include "cJSON.h"
+#include "ble_link.h"
+#include "hid_mode.h"
+#include "netcfg.h"
+#include "logbuf.h"
+#include "version.h"
+#include "src/fleet/fleet.h"
+
+#define FLEET_LINK_VERSION "1"
+static const uint32_t POLL_MS = 3000;          // ask for a command this often while ready
+static const uint32_t BEAT_IDLE_MS = 15000;    // heartbeat while nothing runs
+static const uint32_t BEAT_BUSY_MS = 5000;     // ... and while a command runs (the server may cancel it)
+static const uint32_t RETRY_MIN_MS = 2000, RETRY_MAX_MS = 60000;  // after a network error, doubling
+static const size_t RESULT_CAP = 4096, STATE_CAP = 4096, BODY_CAP = 8192;  // all in PSRAM
+
+static fleet *core;                // in PSRAM: internal RAM is short on the USB+BLE image
+static SemaphoreHandle_t mu;
+static TaskHandle_t task;
+static String cfgUrl, cfgKey;      // NVS "fleet"; changed by `fleet` in loop(), read by the task under mu
+static String boardName;
+static volatile bool beatSoon;
+static char lastNote[120] = "not started";  // what the link did last, for `fleet` (no secrets)
+
+struct Lock {
+  Lock() { xSemaphoreTake(mu, portMAX_DELAY); }
+  ~Lock() { xSemaphoreGive(mu); }
+};
+
+static bool configured() {
+  Lock l;
+  return cfgUrl.length() && cfgKey.length();
+}
+
+bool fleet_active() { return core && hid_ble() && configured(); }
+bool board_fleet_identity() { return fleet_active(); }
+
+static void note(const char *fmt, ...) {
+  char b[sizeof lastNote];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(b, sizeof b, fmt, ap);
+  va_end(ap);
+  if (strcmp(b, lastNote)) {
+    memcpy(lastNote, b, sizeof b);
+    board_log("fleet: %s", b);
+  }
+}
+
+// mbedTLS allocates its TLS buffers (~40 KB a session) in internal RAM (CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC in this
+// core: esp_mbedtls_mem_calloc is heap_caps_calloc(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)), which this image does not
+// have to spare. The fleet task's allocations go to PSRAM instead; everyone else's (AirPlay, the CLI link) stay
+// where they were. heap_caps_free frees either.
+static void *fleetCalloc(size_t n, size_t size) {
+  if (task && xTaskGetCurrentTaskHandle() == task) {
+    void *p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p) return p;
+  }
+  return heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+static void fleetFree(void *p) { heap_caps_free(p); }
+
+// ---- HTTP ----
+
+struct Http {
+  NetworkClientSecure tls;
+  NetworkClient plain;
+  HTTPClient http;
+};
+
+static int request(Http &h, const String &base, const String &key, bool post, const String &path, const char *body,
+                   String &resp) {
+  bool secure = base.startsWith("https://");
+  NetworkClient &client = secure ? static_cast<NetworkClient &>(h.tls) : h.plain;
+  h.http.setReuse(true);  // one TLS handshake, then requests on the same connection
+  h.http.setConnectTimeout(10000);
+  h.http.setTimeout(10000);
+  if (!h.http.begin(client, base + path)) return -1;
+  h.http.addHeader("X-Device-Key", key);
+  int code;
+  if (post) {
+    h.http.addHeader("Content-Type", "application/json");
+    code = h.http.POST((uint8_t *)body, strlen(body));
+  } else {
+    code = h.http.GET();
+  }
+  resp = code > 0 ? h.http.getString() : String();
+  h.http.end();
+  return code;
+}
+
+// Acks waiting to go out: a final one must not be lost to a network blip; a newer "running" one replaces the last.
+struct Ack {
+  char id[FLEET_ID_MAX + 1];
+  char status[16];
+  char *result;  // RESULT_CAP, PSRAM
+};
+static Ack acks[4];
+static int ackCount;
+
+static void queueAck(const char *id, const char *status, const char *result) {
+  if (ackCount && !strcmp(acks[ackCount - 1].id, id) && !strcmp(acks[ackCount - 1].status, "running")) ackCount--;
+  if (ackCount == 4) {  // never in practice: one command at a time. Keep the newest.
+    char *r = acks[0].result;
+    memmove(acks, acks + 1, 3 * sizeof *acks);
+    acks[3].result = r;
+    ackCount--;
+  }
+  Ack &a = acks[ackCount++];
+  snprintf(a.id, sizeof a.id, "%s", id);
+  snprintf(a.status, sizeof a.status, "%s", status);
+  snprintf(a.result, RESULT_CAP, "%s", result);
+}
+
+static void dropAck() {
+  char *r = acks[0].result;
+  memmove(acks, acks + 1, (ackCount - 1) * sizeof *acks);
+  acks[--ackCount].result = r;
+}
+
+// ---- the task ----
+
+static void fleetTask(void *) {
+  Http *h = new (heap_caps_malloc(sizeof(Http), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) Http();
+  h->tls.useBuiltinCACertBundle();  // the Mozilla roots built into the core
+  char *state = (char *)heap_caps_malloc(STATE_CAP, MALLOC_CAP_SPIRAM);
+  char *body = (char *)heap_caps_malloc(BODY_CAP, MALLOC_CAP_SPIRAM);
+  char *result = (char *)heap_caps_malloc(RESULT_CAP, MALLOC_CAP_SPIRAM);
+  for (Ack &a : acks) a.result = (char *)heap_caps_malloc(RESULT_CAP, MALLOC_CAP_SPIRAM);
+  uint32_t lastBeat = 0, lastPoll = 0, retryAt = 0, retryMs = RETRY_MIN_MS;
+  bool wasActive = false;
+  String resp;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(500));
+    String url, key;
+    {
+      Lock l;
+      url = cfgUrl;
+      key = cfgKey;
+    }
+    if (!url.length() || !key.length() || !hid_ble()) {
+      if (wasActive) { h->http.end(); h->tls.stop(); h->plain.stop(); wasActive = false; }
+      note(url.length() ? "off: the board is in USB input mode (fleet needs Bluetooth input)" : "off: no server set");
+      continue;
+    }
+    wasActive = true;
+    if (strcmp(net_mode(), "sta") || !net_up()) {
+      note("waiting for a home Wi-Fi with internet (the board's own hotspot has none)");
+      continue;
+    }
+    uint32_t now = millis();
+    if (retryAt && (int32_t)(now - retryAt) < 0) continue;
+
+    // Reports from the state machine become acks.
+    {
+      Lock l;
+      char st[16];
+      while (fleet_take_report(core, now, st, sizeof st, result, RESULT_CAP)) queueAck(core->cmd_id, st, result);
+    }
+    bool failed = false;
+    while (ackCount && !failed) {
+      Ack &a = acks[0];
+      size_t o = snprintf(body, BODY_CAP, "{\"status\":\"%s\",\"result\":%s", a.status, a.result);
+      const char *err = strstr(a.result, "\"error\":");
+      if (err && o < BODY_CAP) {  // the dashboard keeps error_message apart from the result
+        cJSON *r = cJSON_Parse(a.result);
+        const cJSON *e = r ? cJSON_GetObjectItemCaseSensitive(r, "error") : nullptr;
+        if (cJSON_IsString(e)) {
+          o += snprintf(body + o, BODY_CAP - o, ",\"error\":");
+          o += fleet_json_str(o < BODY_CAP ? body + o : nullptr, o < BODY_CAP ? BODY_CAP - o : 0, e->valuestring);
+        }
+        cJSON_Delete(r);
+      }
+      if (o < BODY_CAP) o += snprintf(body + o, BODY_CAP - o, "}");
+      if (o >= BODY_CAP)  // never with these sizes; still, a cut body is not JSON and the ack would be lost
+        snprintf(body, BODY_CAP, "{\"status\":\"%s\",\"result\":{},\"error\":\"result too long for the board\"}", a.status);
+      int code = request(*h, url, key, true, String("/api/v1/esp32/fleet/commands/") + a.id + "/ack", body, resp);
+      if (code >= 200 && code < 300) {
+        note("acked %s %s", a.id, a.status);
+        dropAck();
+      } else if (code == 404 || code == 422 || code == 400) {  // the server will never take it: don't block the queue
+        note("ack for %s refused: HTTP %d", a.id, code);
+        dropAck();
+      } else {
+        failed = true;
+        note("ack failed: %s", code < 0 ? HTTPClient::errorToString(code).c_str() : String(code).c_str());
+      }
+    }
+
+    bool busy, ready;
+    const char *why;
+    {
+      Lock l;
+      busy = fleet_busy(core);
+      ready = fleet_ready(core, now, &why) && !ackCount;
+    }
+    if (!failed && (beatSoon || !lastBeat || now - lastBeat >= (busy ? BEAT_BUSY_MS : BEAT_IDLE_MS))) {
+      {
+        Lock l;
+        fleet_state_json(core, now, state, STATE_CAP);
+      }
+      size_t o = snprintf(body, BODY_CAP, "{\"status\":\"online\",\"display_name\":");
+      o += fleet_json_str(body + o, BODY_CAP - o, boardName.c_str());
+      snprintf(body + o, BODY_CAP > o ? BODY_CAP - o : 0,
+               ",\"model\":\"ESP32-S3\",\"fw\":\"%s\",\"fleet_link\":\"%s\",\"transport\":\"wifi\",\"ip\":\"%s\",\"fleet\":%s}",
+               FW_VERSION, FLEET_LINK_VERSION, net_ip().c_str(), state);
+      int code = request(*h, url, key, true, "/api/v1/esp32/heartbeat", body, resp);
+      if (code >= 200 && code < 300) {
+        beatSoon = false;
+        lastBeat = now;
+        cJSON *r = cJSON_Parse(resp.c_str());
+        if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "cancel"))) {
+          Lock l;
+          fleet_cancel(core);
+          note("the server cancelled the running command");
+        }
+        cJSON_Delete(r);
+        note(ready ? "online, ready" : "online, not ready: %s", why);
+      } else {
+        failed = true;
+        note("heartbeat failed: %s", code < 0 ? HTTPClient::errorToString(code).c_str() : (code == 401 ? "HTTP 401 (wrong device key?)" : String(code).c_str()));
+      }
+    }
+
+    if (!failed && ready && now - lastPoll >= POLL_MS) {
+      lastPoll = now;
+      int code = request(*h, url, key, false, "/api/v1/esp32/fleet/commands?limit=1", nullptr, resp);
+      if (code >= 200 && code < 300) {
+        cJSON *r = cJSON_Parse(resp.c_str());
+        const cJSON *cmds = r ? cJSON_GetObjectItemCaseSensitive(r, "commands") : nullptr;
+        const cJSON *first = cJSON_IsArray(cmds) ? cJSON_GetArrayItem(cmds, 0) : nullptr;
+        char *one = first ? cJSON_PrintUnformatted(first) : nullptr;
+        cJSON_Delete(r);
+        fleet_cmd *c = one ? (fleet_cmd *)heap_caps_malloc(sizeof(fleet_cmd), MALLOC_CAP_SPIRAM) : nullptr;
+        if (c && fleet_parse_command(one, c)) {
+          char err[FLEET_ERR_MAX + 1];
+          bool ok;
+          {
+            Lock l;
+            ok = fleet_start(core, c, millis(), err, sizeof err);
+          }
+          note("command %s (%s): %s", c->id, c->type, ok ? "started" : err);
+          if (!ok) {
+            size_t o = snprintf(result, RESULT_CAP, "{\"error\":");
+            o += fleet_json_str(result + o, RESULT_CAP - o, err);
+            snprintf(result + o, RESULT_CAP > o ? RESULT_CAP - o : 0, "}");
+            queueAck(c->id, "failed", result);
+          }
+          beatSoon = true;
+        }
+        if (c) heap_caps_free(c);
+        if (one) cJSON_free(one);
+      } else {
+        failed = true;
+        note("poll failed: %s", code < 0 ? HTTPClient::errorToString(code).c_str() : String(code).c_str());
+      }
+    }
+
+    if (failed) {  // back off; the connection is reopened on the next request
+      h->http.end();
+      h->tls.stop();
+      h->plain.stop();
+      retryAt = (millis() + retryMs) | 1;
+      retryMs = retryMs * 2 > RETRY_MAX_MS ? RETRY_MAX_MS : retryMs * 2;
+    } else {
+      retryAt = 0;
+      retryMs = RETRY_MIN_MS;
+    }
+  }
+}
+
+// ---- the board's side ----
+
+void fleet_begin(const String &name) {
+  boardName = name;
+  mu = xSemaphoreCreateMutex();
+  core = (fleet *)heap_caps_calloc(1, sizeof(fleet), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!mu || !core) {
+    board_log("fleet: no memory, off");
+    core = nullptr;
+    return;
+  }
+  fleet_init(core);
+  Preferences p;
+  if (p.begin("fleet", true)) {  // NVS from setup(): the task's stack is in PSRAM and must not touch flash
+    if (p.isKey("url")) cfgUrl = p.getString("url");
+    if (p.isKey("key")) cfgKey = p.getString("key");
+    p.end();
+  }
+  mbedtls_platform_set_calloc_free(fleetCalloc, fleetFree);
+  // Core 0 at the lowest priority: under AirPlay (5-6), away from loop()'s HID commands on core 1.
+  if (xTaskCreatePinnedToCoreWithCaps(fleetTask, "fleet", 12 * 1024, nullptr, 1, &task, 0,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    board_log("fleet: task failed to start");
+    task = nullptr;
+  }
+  board_log("fleet: %s", cfgUrl.length() ? "server set" : "no server set (`fleet {\"url\":...,\"key\":...}`)");
+}
+
+void fleet_poll(bool app, bool hid) {
+  if (!core) return;
+  char line[32];
+  bool say;
+  {
+    Lock l;
+    fleet_link(core, app, hid, millis());
+    say = fleet_tick(core, millis(), line, sizeof line);
+    if (core->report) beatSoon = true;
+  }
+  if (say && app) {
+    board_log("fleet: to the app: %s", line);
+    ble_reply(line);  // unprompted, like the StopWatch's buttons
+  }
+}
+
+bool fleet_app_line(const String &cmd, const String &arg, String &reply) {
+  if (!fleet_active()) return false;
+  Lock l;
+  uint32_t now = millis();
+  if (cmd == "ui") reply = fleet_ui_line(core, arg.c_str(), now) ? "ok" : "err usage: ui {json} | ui off";
+  else if (cmd == "picks") reply = fleet_picks_line(core, arg.c_str()) >= 0 ? "ok" : "err usage: picks [\"name\", ...]";
+  else if (cmd == "answer" || cmd == "answer+") { fleet_answer_line(core, arg.c_str(), cmd == "answer+"); reply = "ok"; }
+  else if (cmd == "voice") reply = "ok";  // no microphone here: nothing to show
+  else return false;
+  return true;
+}
+
+String fleet_command(const String &arg) {
+  if (!core) return "err fleet link not running (no memory)";
+  if (!arg.length()) {
+    String url, key;
+    {
+      Lock l;
+      url = cfgUrl;
+      key = cfgKey;
+    }
+    char b[sizeof lastNote + 256];
+    char u[200];
+    fleet_json_str(u, sizeof u, url.c_str());
+    char n[sizeof lastNote + 8];
+    fleet_json_str(n, sizeof n, lastNote);
+    snprintf(b, sizeof b, "ok {\"url\":%s,\"key\":\"%s\",\"active\":%d,\"link\":%s,\"v\":\"%s\"}", u,
+             key.length() ? "set" : "none", fleet_active(), n, FLEET_LINK_VERSION);
+    return b;
+  }
+  Preferences p;
+  if (arg == "off") {
+    if (p.begin("fleet", false)) { p.clear(); p.end(); }
+    Lock l;
+    cfgUrl = cfgKey = "";
+    return "ok";
+  }
+  cJSON *j = cJSON_Parse(arg.c_str());
+  const cJSON *u = j ? cJSON_GetObjectItemCaseSensitive(j, "url") : nullptr;
+  const cJSON *k = j ? cJSON_GetObjectItemCaseSensitive(j, "key") : nullptr;
+  String url = cJSON_IsString(u) ? u->valuestring : "", key = cJSON_IsString(k) ? k->valuestring : "";
+  cJSON_Delete(j);
+  while (url.endsWith("/")) url.remove(url.length() - 1);
+  if ((!url.startsWith("https://") && !url.startsWith("http://")) || url.length() > 180 || key.length() < 8 ||
+      key.length() > 128)
+    return "err usage: fleet {\"url\":\"https://your-dashboard\",\"key\":\"<X-Device-Key, 8-128 chars>\"} | fleet off";
+  if (!p.begin("fleet", false)) return "err could not open NVS";
+  bool ok = p.putString("url", url) && p.putString("key", key);
+  p.end();
+  if (!ok) return "err could not save";
+  {
+    Lock l;
+    cfgUrl = url;
+    cfgKey = key;
+  }
+  beatSoon = true;
+  board_log("fleet: server set to %s", url.c_str());
+  return url.startsWith("http://") ? "ok (plain http: the device key travels unencrypted; use https)" : "ok";
+}
+
+#else  // other images: no fleet link
+void fleet_begin(const String &) {}
+void fleet_poll(bool, bool) {}
+bool fleet_active() { return false; }
+bool board_fleet_identity() { return false; }
+String fleet_command(const String &) { return "err the fleet link is in the default (USB+BLE) image only"; }
+bool fleet_app_line(const String &, const String &, String &) { return false; }
+#endif

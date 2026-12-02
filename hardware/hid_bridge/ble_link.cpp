@@ -107,7 +107,7 @@ static bool appWorks(const String &line) {
   String cmd = sp < 0 ? line : line.substring(sp + 1);
   return cmd != "ping" && !cmd.startsWith("log ") && cmd != "move 1 0" && cmd != "move -1 0" &&
          !cmd.startsWith("hear")  // sharing what it heard with the CLI doesn't take the phone from it
-#ifdef M5_STOPWATCH
+#if defined(M5_STOPWATCH) || defined(HID_DUAL)  // HID_DUAL: the fleet link takes the same lines (fleet_link.h)
          && !cmd.startsWith("ui ") && !cmd.startsWith("voice ") && !cmd.startsWith("picks ") && !cmd.startsWith("answer")  // nor what the screen shows
 #endif
       ;

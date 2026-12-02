@@ -4,6 +4,10 @@
 #include <cassert>
 #include <cstring>
 
+// The fleet link's side (fleet_link.cpp needs Wi-Fi and FreeRTOS): whether it is on.
+static bool fleetOn;
+bool board_fleet_identity() { return fleetOn; }
+
 #ifdef M5_STOPWATCH
 // The screen task's side (stopwatch_ui.cpp needs M5Unified): board_support only forwards to it.
 #include "../hid_bridge/stopwatch_ui.h"
@@ -33,10 +37,13 @@ int main() {
   board_begin();
   assert(board_battery_percent() == 0);
 #ifdef HID_DUAL
-  // The default image (USB and BLE HID): the USB board's channel, its listener started on `ota on`
-  assert(strcmp(board_status_fields(), ",\"ota\":1") == 0);
+  // The default image (USB and BLE HID). This fork never says "ota":1, so the app never offers the upstream release
+  // over it; with the fleet link on it says it takes the StopWatch's `ui` and `picks` lines (docs/fleet-server.md).
+  assert(strcmp(board_status_fields(), "") == 0);
+  fleetOn = true;
+  assert(strcmp(board_status_fields(), ",\"board\":\"stopwatch\",\"ui\":1") == 0);
   assert(strcmp(firmware_target, "ESPA:usb-8m") == 0);
-  puts("USB+BLE image takes the USB board's release channel");
+  puts("USB+BLE image: no app updates; StopWatch lines with the fleet link on");
   return 0;
 #endif
   assert(strcmp(board_status_fields(), "") == 0);
