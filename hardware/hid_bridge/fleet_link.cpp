@@ -21,7 +21,10 @@
 #include "version.h"
 #include "src/fleet/fleet.h"
 
-#define FLEET_LINK_VERSION "2"
+#define FLEET_LINK_VERSION "3"
+// hid_bridge.ino: the board's own command handler (the app's, the CLI's and USB serial's lines) and its status.
+String board(const String &line, const String &id, char who);
+String statusJson(bool full, char who);
 static const uint32_t POLL_MS = 3000;          // ask for a command this often while ready
 static const uint32_t BEAT_IDLE_MS = 15000;    // heartbeat while nothing runs
 static const uint32_t BEAT_BUSY_MS = 5000;     // ... and while a command runs (the server may cancel it)
@@ -231,6 +234,9 @@ static void fleetTask(void *) {
       busy = fleet_busy(core);
       ready = fleet_ready(core, now, &why) && !ackCount;
     }
+    // Not ready for intents (no app, a run going): still take console commands, so the board can be looked at
+    // and driven from the dashboard when the app is not there.
+    bool consoleOnly = !ready && !busy && !ackCount;
     if (!failed && (beatSoon || !lastBeat || now - lastBeat >= (busy ? BEAT_BUSY_MS : BEAT_IDLE_MS))) {
       {
         Lock l;
@@ -259,9 +265,11 @@ static void fleetTask(void *) {
       }
     }
 
-    if (!failed && ready && now - lastPoll >= POLL_MS) {
+    if (!failed && (ready || consoleOnly) && now - lastPoll >= POLL_MS) {
       lastPoll = now;
-      int code = request(*h, url, key, false, "/api/v1/esp32/fleet/commands?limit=1", nullptr, resp);
+      int code = request(*h, url, key, false,
+                         consoleOnly ? "/api/v1/esp32/fleet/commands?limit=1&types=board" : "/api/v1/esp32/fleet/commands?limit=1",
+                         nullptr, resp);
       if (code >= 200 && code < 300) {
         cJSON *r = cJSON_Parse(resp.c_str());
         const cJSON *cmds = r ? cJSON_GetObjectItemCaseSensitive(r, "commands") : nullptr;
@@ -347,6 +355,23 @@ void fleet_poll(bool app, bool hid) {
   if (say && app) {
     board_log("fleet: to the app: %s", line);
     ble_reply(line);  // unprompted, like the StopWatch's buttons
+  }
+  // The dashboard's console: one line at a time, run here in loop() like any other command line, the lock not held
+  // (a `type` takes a while, and `fleet` takes the lock itself).
+  char consoleLine[FLEET_LINE_MAX + 1];
+  bool run;
+  {
+    Lock l;
+    run = fleet_console_next(core, millis(), consoleLine, sizeof consoleLine);
+  }
+  if (run) {
+    String cmd(consoleLine), reply;
+    if (cmd == "status") reply = "ok " + statusJson(true, FROM_APP);
+    else reply = board(cmd, "0", FROM_APP);
+    if (!reply.length()) reply = "ok";  // a command that answers later over Bluetooth (none allowed here today)
+    board_log("fleet: console: %s -> %.60s", consoleLine, reply.c_str());
+    Lock l;
+    fleet_console_reply(core, reply.c_str(), millis());
   }
 }
 

@@ -18,6 +18,10 @@ enum {
   FLEET_ITEMS = 8,          // intents in one series
   FLEET_ERR_MAX = 160,
   FLEET_ANSWER_MAX = 400,   // the app's answer to a finished task (`answer` lines), kept for the result
+  FLEET_LINES = 20,         // board command lines in one `board` command (the dashboard's console)
+  FLEET_LINE_MAX = 200,     // one line, as the board's own command lines (BLE writes are about this size)
+  FLEET_REPLY_MAX = 600,    // one reply kept for the result (`logs` pages are longer: the rest is cut)
+  FLEET_CONSOLE_OUT = 3600, // all replies of one `board` command, as JSON (fits the result's 4 KB)
 };
 
 enum {
@@ -27,11 +31,14 @@ enum {
   FLEET_GAP_MS = 3000,           // between two intents of a series: the app wraps up the last run first
   FLEET_TIMEOUT_DEFAULT_S = 900, // one intent's limit unless the command sets timeout_s
   FLEET_TIMEOUT_MAX_S = 3600,
+  FLEET_LINE_GAP_MS = 100,       // between two console lines unless gap_ms says otherwise: iOS drops keys sent
+                                 // back to back (upstream's CLI keeps 80 ms, cli/internal/daemon/conn.go KeyGap)
+  FLEET_LINE_GAP_MAX_MS = 10000,
 };
 
-enum fleet_state { FLEET_NONE, FLEET_WAIT_IDLE, FLEET_STARTING, FLEET_RUNNING, FLEET_ANSWER, FLEET_DONE };
+enum fleet_state { FLEET_NONE, FLEET_WAIT_IDLE, FLEET_STARTING, FLEET_RUNNING, FLEET_ANSWER, FLEET_DONE, FLEET_CONSOLE };
 enum fleet_item_state { FLEET_PENDING, FLEET_ITEM_RUNNING, FLEET_OK, FLEET_FAILED, FLEET_SKIPPED };
-enum fleet_kind { FLEET_CMD_RUN, FLEET_CMD_STOP, FLEET_CMD_UNKNOWN };
+enum fleet_kind { FLEET_CMD_RUN, FLEET_CMD_STOP, FLEET_CMD_UNKNOWN, FLEET_CMD_BOARD };
 
 typedef struct {
   char name[SW_PICK_MAX + 1];  // as the app sends it in `picks` (its first 24 bytes)
@@ -51,6 +58,11 @@ typedef struct {
   uint8_t n;
   bool stop_on_failure;
   uint32_t timeout_s;
+  // `board`: the board's own command lines (`type hello`, `key enter`, `move 10 0`, `logs 0`, `status`, ...)
+  char lines[FLEET_LINES][FLEET_LINE_MAX + 1];
+  uint8_t nlines;
+  bool line_too_long;
+  uint32_t gap_ms;
 } fleet_cmd;
 
 typedef struct {
@@ -70,6 +82,16 @@ typedef struct {
   char answer[FLEET_ANSWER_MAX + 1];
   bool report;        // something the server should hear about (fleet_take_report)
   bool send_stop;     // a `stop` command found a run on the phone: `btn stop` on the next tick
+  uint8_t kind;       // the job's fleet_kind
+
+  // A `board` command (the dashboard's console): its lines run one at a time in loop(), gap_ms apart.
+  char lines[FLEET_LINES][FLEET_LINE_MAX + 1];
+  uint8_t nlines, line_cur;
+  bool line_out;      // a line was handed out (fleet_console_next) and its reply has not come back yet
+  uint32_t gap_ms, next_at;
+  bool console_err;   // a line was refused or answered `err ...`
+  char console_out[FLEET_CONSOLE_OUT + 1];  // the replies so far, JSON objects separated by commas
+  size_t console_len;
 } fleet;
 
 void fleet_init(fleet *f);
@@ -101,6 +123,13 @@ bool fleet_take_report(fleet *f, uint32_t now, char *status, size_t sn, char *re
 
 // What the heartbeat carries about intents: {"ready":..,"why":..,"app":..,"hid":..,"intents":[..],"run":{..}}.
 size_t fleet_state_json(const fleet *f, uint32_t now, char *out, size_t n);
+
+// The dashboard's console (`board` commands). loop() asks for the next line when it is due, runs it as the board's
+// own command and hands the reply back; the job ends after the last line (fleet_take_report: success, or failed when
+// a line answered `err`). Lines that would cut the board off from the dashboard are refused, not run.
+bool fleet_console_next(fleet *f, uint32_t now, char *line, size_t n);
+void fleet_console_reply(fleet *f, const char *reply, uint32_t now);
+const char *fleet_console_refused(const char *line);  // why a line may not run from the dashboard; NULL: it may
 
 // Helpers, exposed for the tests.
 int fleet_find_pick(const fleet *f, const char *name);  // index into the picks, -1 none, -2 more than one

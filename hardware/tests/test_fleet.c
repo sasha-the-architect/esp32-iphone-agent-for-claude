@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../hid_bridge/src/fleet/fleet.h"
+#include "cJSON.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { fails++; printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -229,6 +230,83 @@ static void test_json(void) {
   CHECK(fleet_state_json(&f, 0, small, sizeof small) == need && strlen(small) == sizeof small - 1);
 }
 
+static void test_console(void) {
+  fleet f;
+  fleet_cmd c;
+  char line[FLEET_LINE_MAX + 1], st[16], res[4096], err[160];
+  // Parsing: one line, several, the gap, limits.
+  cmd(&c, "{\"id\":\"b1\",\"command_type\":\"board\",\"payload\":{\"line\":\"  type hello  \"}}");
+  CHECK(c.kind == FLEET_CMD_BOARD && c.nlines == 1 && !strcmp(c.lines[0], "type hello") && c.gap_ms == FLEET_LINE_GAP_MS);
+  cmd(&c, "{\"id\":\"b2\",\"command_type\":\"board\",\"payload\":{\"lines\":[\"key cmd+space\",\"\",\"type Run\",3],\"gap_ms\":250}}");
+  CHECK(c.nlines == 2 && !strcmp(c.lines[1], "type Run") && c.gap_ms == 250);
+
+  // Runs without the app: lines one at a time, gap_ms apart, replies collected.
+  fleet_init(&f);
+  CHECK(fleet_start(&f, &c, 1000, err, sizeof err) && fleet_busy(&f));
+  CHECK(fleet_console_next(&f, 1000, line, sizeof line) && !strcmp(line, "key cmd+space"));
+  CHECK(!fleet_console_next(&f, 1000, line, sizeof line));  // waits for the reply
+  fleet_console_reply(&f, "ok", 1100);
+  CHECK(!fleet_console_next(&f, 1100 + 249, line, sizeof line));  // the gap
+  CHECK(fleet_console_next(&f, 1350, line, sizeof line) && !strcmp(line, "type Run"));
+  char state[600];
+  fleet_state_json(&f, 1350, state, sizeof state);
+  CHECK(strstr(state, "\"run\":{\"command_id\":\"b2\",\"state\":\"console\",\"line\":1,\"lines\":2}"));
+  fleet_console_reply(&f, "ok", 1400);
+  CHECK(fleet_take_report(&f, 1400, st, sizeof st, res, sizeof res) && !strcmp(st, "success"));
+  CHECK(!strcmp(res, "{\"replies\":[{\"line\":\"key cmd+space\",\"reply\":\"ok\"},{\"line\":\"type Run\",\"reply\":\"ok\"}]}"));
+  CHECK(!fleet_busy(&f));
+
+  // Refused lines are answered without running; an err reply fails the command; the rest still runs.
+  cmd(&c, "{\"id\":\"b3\",\"command_type\":\"board\",\"payload\":{\"lines\":[\"fleet off\",\"hidmode usb\",\"logs 0\",\"type x\",\"unpair\"]}}");
+  CHECK(fleet_start(&f, &c, 0, err, sizeof err));
+  CHECK(fleet_console_next(&f, 0, line, sizeof line) && !strcmp(line, "logs 0"));
+  fleet_console_reply(&f, "ok 10 10 a \"quoted\" log line", 10);
+  CHECK(fleet_console_next(&f, 200, line, sizeof line) && !strcmp(line, "type x"));
+  fleet_console_reply(&f, "err Bluetooth HID not paired", 210);
+  CHECK(!fleet_console_next(&f, 400, line, sizeof line));  // unpair refused, then the end
+  CHECK(fleet_take_report(&f, 400, st, sizeof st, res, sizeof res) && !strcmp(st, "failed"));
+  CHECK(strstr(res, "\"line\":\"fleet off\",\"reply\":\"err not allowed from the dashboard"));
+  CHECK(strstr(res, "a \\\"quoted\\\" log line") && strstr(res, "\"line\":\"unpair\""));
+  CHECK(fleet_console_refused("fleet") == NULL && fleet_console_refused("net") == NULL);  // showing them is fine
+  CHECK(fleet_console_refused("fleetx on") == NULL && fleet_console_refused("status") == NULL);
+
+  // Limits and cancel.
+  char big[400];
+  memset(big, 'a', sizeof big - 1);
+  big[sizeof big - 1] = 0;
+  char json[600];
+  snprintf(json, sizeof json, "{\"id\":\"b4\",\"command_type\":\"board\",\"payload\":{\"line\":\"type %s\"}}", big);
+  cmd(&c, json);
+  CHECK(!fleet_start(&f, &c, 0, err, sizeof err) && strstr(err, "at most"));
+  cmd(&c, "{\"id\":\"b5\",\"command_type\":\"board\",\"payload\":{}}");
+  CHECK(!fleet_start(&f, &c, 0, err, sizeof err) && strstr(err, "no line"));
+  cmd(&c, "{\"id\":\"b6\",\"command_type\":\"board\",\"payload\":{\"lines\":[\"move 1 0\",\"move -1 0\"]}}");
+  CHECK(fleet_start(&f, &c, 0, err, sizeof err));
+  CHECK(fleet_console_next(&f, 0, line, sizeof line));
+  fleet_cancel(&f);
+  CHECK(!fleet_tick(&f, 5, line, sizeof line) && fleet_busy(&f));  // the line out finishes first
+  fleet_console_reply(&f, "ok", 10);
+  CHECK(!fleet_console_next(&f, 500, line, sizeof line));
+  fleet_tick(&f, 500, line, sizeof line);
+  CHECK(fleet_take_report(&f, 500, st, sizeof st, res, sizeof res) && !strcmp(st, "failed") && strstr(res, "cancelled"));
+
+  // A long reply is cut, and many long replies never overrun the result.
+  char longreply[2000];
+  memset(longreply, 'z', sizeof longreply - 1);
+  longreply[sizeof longreply - 1] = 0;
+  cmd(&c, "{\"id\":\"b7\",\"command_type\":\"board\",\"payload\":{\"lines\":[\"logs 0\",\"logs 1\",\"logs 2\",\"logs 3\",\"logs 4\",\"logs 5\",\"logs 6\",\"logs 7\"],\"gap_ms\":0}}");
+  CHECK(fleet_start(&f, &c, 0, err, sizeof err));
+  for (int i = 0; i < 8; i++) {
+    CHECK(fleet_console_next(&f, i, line, sizeof line));
+    fleet_console_reply(&f, longreply, i);
+  }
+  CHECK(fleet_take_report(&f, 9, st, sizeof st, res, sizeof res) && strlen(res) < sizeof res - 1);
+  cJSON *parsed = cJSON_Parse(res);  // still JSON: the replies that fit, then the note why it stopped
+  CHECK(parsed && cJSON_IsArray(cJSON_GetObjectItem(parsed, "replies")) && cJSON_GetArraySize(cJSON_GetObjectItem(parsed, "replies")) >= 4);
+  CHECK(!strcmp(st, "failed") && cJSON_IsString(cJSON_GetObjectItem(parsed, "error")));
+  cJSON_Delete(parsed);
+}
+
 int main(void) {
   test_parse();
   test_ready_reasons();
@@ -237,6 +315,7 @@ int main(void) {
   test_timeouts();
   test_cancel_and_stop();
   test_json();
+  test_console();
   if (fails) { printf("%d fleet checks failed\n", fails); return 1; }
   puts("fleet: all tests passed");
   return 0;

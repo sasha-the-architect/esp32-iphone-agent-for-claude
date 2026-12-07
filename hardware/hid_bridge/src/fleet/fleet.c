@@ -156,12 +156,23 @@ int fleet_find_pick(const fleet *f, const char *name) {
 static uint8_t kind_of(const char *type) {
   if (!strcmp(type, "run_intent") || !strcmp(type, "run_intents")) return FLEET_CMD_RUN;
   if (!strcmp(type, "stop")) return FLEET_CMD_STOP;
+  if (!strcmp(type, "board")) return FLEET_CMD_BOARD;
   return FLEET_CMD_UNKNOWN;
 }
 
 static void add_name(fleet_cmd *c, const char *s) {
   if (!s || !*s || c->n >= FLEET_ITEMS) return;
   fleet_cut(s, c->names[c->n++], SW_PICK_MAX);
+}
+
+static void add_line(fleet_cmd *c, const char *s) {
+  while (*s == ' ' || *s == '\t') s++;
+  size_t len = strlen(s);
+  while (len && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r' || s[len - 1] == '\n')) len--;
+  if (!len) return;
+  if (len > FLEET_LINE_MAX || c->nlines >= FLEET_LINES) { c->line_too_long = true; return; }
+  memcpy(c->lines[c->nlines], s, len);
+  c->lines[c->nlines++][len] = 0;
 }
 
 bool fleet_parse_command(const char *json, fleet_cmd *out) {
@@ -195,6 +206,17 @@ bool fleet_parse_command(const char *json, fleet_cmd *out) {
     cJSON_ArrayForEach(n, names) if (cJSON_IsString(n)) add_name(out, n->valuestring);
     const cJSON *sof = cJSON_GetObjectItemCaseSensitive(p, "stop_on_failure");
     if (cJSON_IsBool(sof)) out->stop_on_failure = cJSON_IsTrue(sof);
+    if (out->kind == FLEET_CMD_BOARD) {
+      out->gap_ms = FLEET_LINE_GAP_MS;
+      const cJSON *line = cJSON_GetObjectItemCaseSensitive(p, "line");
+      const cJSON *lines = cJSON_GetObjectItemCaseSensitive(p, "lines");
+      const cJSON *one;
+      if (cJSON_IsString(line)) add_line(out, line->valuestring);
+      cJSON_ArrayForEach(one, lines) if (cJSON_IsString(one)) add_line(out, one->valuestring);
+      const cJSON *gap = cJSON_GetObjectItemCaseSensitive(p, "gap_ms");
+      if (cJSON_IsNumber(gap) && gap->valuedouble >= 0)
+        out->gap_ms = gap->valuedouble > FLEET_LINE_GAP_MAX_MS ? FLEET_LINE_GAP_MAX_MS : (uint32_t)gap->valuedouble;
+    }
     const cJSON *t = cJSON_GetObjectItemCaseSensitive(p, "timeout_s");
     if (cJSON_IsNumber(t) && t->valuedouble > 0)
       out->timeout_s = t->valuedouble < 10 ? 10 : t->valuedouble > FLEET_TIMEOUT_MAX_S ? FLEET_TIMEOUT_MAX_S : (uint32_t)t->valuedouble;
@@ -215,6 +237,27 @@ bool fleet_start(fleet *f, const fleet_cmd *c, uint32_t now, char *err, size_t n
   f->cancel = false;
   f->cur = 0;
   f->at = now;
+  f->kind = c->kind;
+  if (c->kind == FLEET_CMD_BOARD) {
+    if (c->line_too_long) {
+      snprintf(err, n, "at most %d lines of at most %d characters", FLEET_LINES, FLEET_LINE_MAX);
+      return false;
+    }
+    if (!c->nlines) { copy(err, n, "no line in the payload (line, or lines for several)"); return false; }
+    memcpy(f->lines, c->lines, sizeof f->lines);
+    f->nlines = c->nlines;
+    f->line_cur = 0;
+    f->line_out = false;
+    f->gap_ms = c->gap_ms;
+    f->next_at = now;
+    f->console_err = false;
+    f->console_len = 0;
+    f->console_out[0] = 0;
+    f->n = 0;
+    f->state = FLEET_CONSOLE;
+    f->report = false;
+    return true;
+  }
   if (c->kind == FLEET_CMD_STOP) {
     f->send_stop = f->app && sw_running(&f->sw, now);
     f->n = 0;
@@ -233,7 +276,7 @@ bool fleet_start(fleet *f, const fleet_cmd *c, uint32_t now, char *err, size_t n
 }
 
 void fleet_cancel(fleet *f) {
-  if (active(f)) f->cancel = true;
+  if (active(f) || f->state == FLEET_CONSOLE) f->cancel = true;
 }
 
 // The current intent is over: on to the next one, or the job ends.
@@ -279,6 +322,11 @@ bool fleet_tick(fleet *f, uint32_t now, char *out, size_t n) {
   if (f->send_stop) {
     f->send_stop = false;
     return say(out, n, "btn stop");
+  }
+  if (f->state == FLEET_CONSOLE && f->cancel && !f->line_out) {
+    f->state = FLEET_DONE;
+    f->report = true;
+    return false;
   }
   if (!active(f)) {
     if (f->state == FLEET_ANSWER && after(now, f->at, FLEET_ANSWER_MS)) {
@@ -338,6 +386,87 @@ bool fleet_tick(fleet *f, uint32_t now, char *out, size_t n) {
   return false;
 }
 
+// ---- the console ----
+
+static size_t put(char *out, size_t n, size_t o, const char *s);
+static size_t put_str(char *out, size_t n, size_t o, const char *s);
+
+// First word of a line, and whether anything follows it.
+static bool word_is(const char *line, const char *w, bool *has_arg) {
+  size_t l = strlen(w);
+  if (strncmp(line, w, l) || (line[l] && line[l] != ' ')) return false;
+  const char *rest = line + l;
+  while (*rest == ' ') rest++;
+  *has_arg = *rest != 0;
+  return true;
+}
+
+const char *fleet_console_refused(const char *line) {
+  bool arg;
+  if (word_is(line, "fleet", &arg) && arg) return "changing the server settings from the server could cut the board off";
+  if (word_is(line, "net", &arg) && arg) return "changing the Wi-Fi from the server could cut the board off";
+  if ((word_is(line, "hidmode", &arg) || word_is(line, "ptrmode", &arg)) && arg)
+    return "switching input restarts the board, and USB input turns the fleet link off";
+  if (word_is(line, "unpair", &arg)) return "unpairing would drop the iPhone's link";
+  if (word_is(line, "ota", &arg)) return "updates do not go through the console";
+  if (word_is(line, "snap", &arg) || word_is(line, "bench", &arg) || word_is(line, "stream", &arg))
+    return "video goes to the app's link, not to the server (screenshots: a later version)";
+  return NULL;
+}
+
+static void console_add(fleet *f, const char *line, const char *reply) {
+  char cut[FLEET_REPLY_MAX + 1];
+  fleet_cut(reply, cut, FLEET_REPLY_MAX);
+  char *buf = f->console_out;
+  size_t room = sizeof f->console_out, o = f->console_len;
+  if (o) o = put(buf, room, o, ",");
+  o = put(buf, room, o, "{\"line\":");
+  o = put_str(buf, room, o, line);
+  o = put(buf, room, o, ",\"reply\":");
+  o = put_str(buf, room, o, cut);
+  o = put(buf, room, o, "}");
+  if (o < room) f->console_len = o;
+  else {  // full: keep what fits, end with a note (always room for it: replies stop well before the end)
+    buf[f->console_len] = 0;
+    f->console_err = true;
+  }
+  if (!strncmp(reply, "err", 3)) f->console_err = true;
+}
+
+static void console_done(fleet *f) {
+  f->state = FLEET_DONE;
+  f->report = true;
+}
+
+bool fleet_console_next(fleet *f, uint32_t now, char *line, size_t n) {
+  if (f->state != FLEET_CONSOLE || f->line_out || f->cancel) return false;
+  while (f->line_cur < f->nlines) {
+    if ((int32_t)(now - f->next_at) < 0) return false;
+    const char *l = f->lines[f->line_cur];
+    const char *why = fleet_console_refused(l);
+    if (!why) {
+      copy(line, n, l);
+      f->line_out = true;
+      return true;
+    }
+    char reply[FLEET_ERR_MAX + 1];
+    snprintf(reply, sizeof reply, "err not allowed from the dashboard: %s", why);
+    console_add(f, l, reply);
+    f->line_cur++;
+  }
+  console_done(f);
+  return false;
+}
+
+void fleet_console_reply(fleet *f, const char *reply, uint32_t now) {
+  if (f->state != FLEET_CONSOLE || !f->line_out) return;
+  console_add(f, f->lines[f->line_cur], reply);
+  f->line_out = false;
+  f->line_cur++;
+  f->next_at = now + f->gap_ms;
+  if (f->line_cur >= f->nlines) console_done(f);
+}
+
 // ---- reports ----
 
 static const char *item_status(uint8_t s) {
@@ -379,6 +508,17 @@ bool fleet_take_report(fleet *f, uint32_t now, char *status, size_t sn, char *re
   if (!f->report) return false;
   f->report = false;
   bool final = f->state == FLEET_DONE;
+  if (f->kind == FLEET_CMD_BOARD) {  // only the end is reported: every line with its reply
+    copy(status, sn, f->console_err || f->cancel ? "failed" : "success");
+    size_t o = put(result, rn, 0, "{\"replies\":[");
+    o = put(result, rn, o, f->console_out);
+    o = put(result, rn, o, "]");
+    if (f->cancel) o = put(result, rn, o, ",\"error\":\"cancelled from the dashboard\"");
+    else if (f->console_err) o = put(result, rn, o, ",\"error\":\"a line was refused or answered err\"");
+    put(result, rn, o, "}");
+    f->state = FLEET_NONE;
+    return true;
+  }
   bool ok = true;
   const char *err = NULL;
   for (int i = 0; i < f->n; i++)
@@ -407,7 +547,13 @@ size_t fleet_state_json(const fleet *f, uint32_t now, char *out, size_t n) {
     o = put_str(out, n, o, f->sw.ui.picks[i]);
   }
   o = put(out, n, o, "]");
-  if (fleet_busy(f) && f->n) {
+  if (f->state == FLEET_CONSOLE) {
+    char line[48];
+    snprintf(line, sizeof line, "\",\"state\":\"console\",\"line\":%d,\"lines\":%d}", f->line_cur, f->nlines);
+    o = put(out, n, o, ",\"run\":{\"command_id\":");
+    o = put_str(out, n, o, f->cmd_id);
+    o = put(out, n, o, line + 1);  // skip the quote: put_str closed the id's string
+  } else if (fleet_busy(f) && f->n) {
     static const char *const states[] = {"none", "waiting", "starting", "running", "finishing", "done"};
     o = put(out, n, o, ",\"run\":{\"command_id\":");
     o = put_str(out, n, o, f->cmd_id);
