@@ -38,7 +38,8 @@ enum {
 
 enum fleet_state { FLEET_NONE, FLEET_WAIT_IDLE, FLEET_STARTING, FLEET_RUNNING, FLEET_ANSWER, FLEET_DONE, FLEET_CONSOLE };
 enum fleet_item_state { FLEET_PENDING, FLEET_ITEM_RUNNING, FLEET_OK, FLEET_FAILED, FLEET_SKIPPED };
-enum fleet_kind { FLEET_CMD_RUN, FLEET_CMD_STOP, FLEET_CMD_UNKNOWN, FLEET_CMD_BOARD };
+// FLEET_CMD_SNAP (the phone's screen) never reaches fleet_start: the link uploads the video itself (fleet_link.cpp).
+enum fleet_kind { FLEET_CMD_RUN, FLEET_CMD_STOP, FLEET_CMD_UNKNOWN, FLEET_CMD_BOARD, FLEET_CMD_SNAP };
 
 typedef struct {
   char name[SW_PICK_MAX + 1];  // as the app sends it in `picks` (its first 24 bytes)

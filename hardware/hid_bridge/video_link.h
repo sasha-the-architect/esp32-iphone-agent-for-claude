@@ -2,6 +2,7 @@
 // or every access unit while `stream on`. Also runs `bench` and computes the video stats.
 #pragma once
 #include <Arduino.h>
+#include "src/video/gop_read.h"
 
 bool video_begin();
 void video_on_config(const uint8_t *sps_pps, size_t len);  // AirPlay callbacks (mirror task)
@@ -21,6 +22,20 @@ struct VideoStats {
 };
 VideoStats video_stats(char who);  // frozen is as seen by who's stream
 String video_debug();              // `vdbg`: the tail and the app stream's state, for a frozen screen
+
+// The fleet link's `snap` (fleet_link.cpp, docs/fleet-server.md): the stored video as one Annex-B H.264 stream that
+// decodes to the screen now (src/video/gop_read.h), read a piece at a time while it uploads; the AirPlay task goes
+// on adding AUs meanwhile.
+struct VideoUpload {
+  gop_read r;
+  size_t size;  // the stream's length when it began; read() pads with zeros (H.264 trailing_zero_8bits)
+  size_t done;  // bytes read() gave so far
+  uint8_t *buf;  // one AU (PSRAM), the largest in the stream
+  size_t bufCap, bufLen, bufPos;
+};
+bool video_upload_begin(VideoUpload &u, String &err);  // false: no picture to send (err says why)
+size_t video_upload_read(VideoUpload &u, uint8_t *dst, size_t n);
+void video_upload_end(VideoUpload &u);
 
 // Running totals for the periodic `diag` lines (diag.cpp): it logs the change over each window.
 struct VideoDiag {

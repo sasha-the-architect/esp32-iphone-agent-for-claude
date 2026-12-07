@@ -79,6 +79,9 @@ the ESP32 core; the TLS buffers live in PSRAM (fleet_link.cpp, `fleetCalloc`).
 |---|---|---|
 | every 15 s (5 s while a command runs), and right after a change | `POST /api/v1/esp32/heartbeat` | `{"status":"online","display_name","model","fw","fleet_link":"1","transport":"wifi","ip","fleet":{...}}`; response `{"cancel":true}` stops the running command |
 | every 3 s while ready | `GET /api/v1/esp32/fleet/commands?limit=1` | `{"commands":[{"id","command_type","payload",...}]}`; the server marks the command claimed |
+| every 3 s while not ready (no app) | `…&types=board,snap` | the console and the screen still work without the app |
+| every 3 s while an intent runs | `…&types=snap` | the screen, to watch the run |
+| for a `snap` | `POST /api/v1/esp32/fleet/commands/{id}/snap` | the stored video, `Content-Type: video/h264`, `Content-Length` (see `snap` below); the server finishes the command |
 | on start, on help, at the end | `POST /api/v1/esp32/fleet/commands/{id}/ack` | `{"status":"running"\|"success"\|"failed","result":{...},"error"?}` |
 
 `fleet` in the heartbeat:
@@ -94,6 +97,8 @@ Commands:
 | `run_intent` | `{"name":"Post draft","timeout_s":900}` | runs one saved intent |
 | `run_intents` | `{"names":["A","B"],"stop_on_failure":true,"timeout_s":900}` | runs them in order (3 s apart, each once the app is idle again); after a failure the rest are skipped unless `stop_on_failure` is false |
 | `stop` | `{}` | sends `btn stop` if the phone runs something |
+| `board` | `{"lines":["type hello","key enter"],"gap_ms":100}` | the dashboard's console: runs each line through the board's own command handler (as from the app), one at a time, and acks every reply (`{"replies":[{"line","reply"}]}`). At most 20 lines of 200 bytes; lines that could cut the board off (`fleet …`, `net …`, `hidmode`/`ptrmode …`, `unpair`, `ota`, `snap`/`bench`/`stream`) are refused |
+| `snap` | `{}` | a picture of the screen: uploads the stored Screen Mirroring video (below) |
 
 Anything else is acked `failed` ("unsupported command_type"). `timeout_s` is per intent (10 to 3600, default 900);
 at the limit the board sends `btn stop` and the intent fails.
@@ -106,13 +111,30 @@ Result:
 Item `status`: `pending`, `running`, `ok`, `failed`, `skipped`. `help` is true when the run asked for someone at the
 phone (a code, a payment confirm); the run keeps waiting until it is answered or times out.
 
-The board only asks for a command when it is ready (the app linked and sending its state, the pointer paired, the
-picks known, nothing running), so commands wait on the server while it is not. A board that goes away mid-command
+The board only takes intent commands when it is ready (the app linked and sending its state, the pointer paired, the
+picks known, nothing running), so they wait on the server while it is not; `board` is taken whenever nothing runs, and
+`snap` always. A board that goes away mid-command
 stops sending heartbeats; the server should fail commands it has not heard about for a while.
+
+### `snap`: the phone's screen
+
+The board keeps the iPhone's Screen Mirroring video (H.264) since the latest keyframe, for the app (video_link.cpp).
+For `snap` it uploads all of it as one Annex-B stream that decodes to the screen now: SPS/PPS, the keyframe, every
+frame since, and past a full (frozen) GOP its tail (`src/video/gop_read.c`, host tested in
+`hardware/tests/test_gop_read.c`). The server decodes every frame and keeps the last as the picture (the dashboard:
+`app/screens.py`, PyAV). One AU at a time is copied out under the video lock into PSRAM, so AirPlay goes on meanwhile.
+
+- Size: up to the 4 MB GOP plus a 2 MB tail; a still screen's GOP is small, a busy one fills in minutes. The
+  `Content-Length` is the stream when the upload began; AUs squeezed out meanwhile (unreferenced P-frames) leave it
+  short, and the board pads with zero bytes (H.264 trailing zeros, ignored by decoders).
+- A new keyframe mid-upload ends the stream early (zero-padded): the picture is then the newest frame that made it.
+- Refused, acked `failed` with the reason: no mirroring (`no video: start Screen Mirroring …`), no keyframe yet, or a
+  full GOP whose tail lost frames (`… restart Screen Mirroring on the iPhone`).
 
 ## Tests
 
 ```sh
 make -C hardware/tests test   # includes the fleet tests (needs mbedtls 3 and cJSON: apt libmbedtls-dev libcjson-dev)
 make -C hardware/tests fleet  # the fleet tests alone
+make -C hardware/tests gopread  # the snap upload's video reader alone
 ```

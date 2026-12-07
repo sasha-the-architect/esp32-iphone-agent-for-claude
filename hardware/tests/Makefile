@@ -10,6 +10,7 @@ test: test_main.c $(SRC)/bplist/bplist.c $(SRC)/video/gop.c $(SRC)/airplay/keyst
 	$(CC) $(CFLAGS) -Istubs -I$(MBEDTLS)/include -o $@ $^ -L$(MBEDTLS)/lib -lmbedcrypto -lm
 	./test
 	$(MAKE) fleet
+	$(MAKE) gopread
 
 # The fleet link's state machine (src/fleet): needs cJSON (apt libcjson-dev, brew cjson); ESP-IDF has its own.
 CJSON := $(firstword $(wildcard $(BREW)/opt/cjson) /usr)
@@ -17,10 +18,15 @@ fleet: test_fleet.c $(SRC)/fleet/fleet.c $(SRC)/ui/sw_model.c
 	$(CC) $(CFLAGS) -I$(CJSON)/include/cjson -o test_fleet $^ -L$(CJSON)/lib -lcjson
 	./test_fleet
 
-clean:
-	rm -f test test_fleet
+# The stored-video reader the fleet link uploads for `snap` (src/video/gop_read.c)
+gopread: test_gop_read.c $(SRC)/video/gop_read.c $(SRC)/video/gop.c
+	$(CC) $(CFLAGS) -o test_gop_read $^
+	./test_gop_read
 
-.PHONY: clean fleet
+clean:
+	rm -f test test_fleet test_gop_read
+
+.PHONY: clean fleet gopread
 
 .PHONY: check-hid
 check-hid:

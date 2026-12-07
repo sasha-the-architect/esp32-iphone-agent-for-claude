@@ -23,6 +23,8 @@ hardware/tests/test
 hardware/tests/test.dSYM/
 hardware/tests/test_fleet
 hardware/tests/test_fleet.dSYM/
+hardware/tests/test_gop_read
+hardware/tests/test_gop_read.dSYM/
 hardware/tools/out/
 
 # Firmware release packages (hardware/tools/fw_release.py)

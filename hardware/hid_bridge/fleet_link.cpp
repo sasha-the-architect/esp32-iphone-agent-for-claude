@@ -19,9 +19,10 @@
 #include "netcfg.h"
 #include "logbuf.h"
 #include "version.h"
+#include "video_link.h"
 #include "src/fleet/fleet.h"
 
-#define FLEET_LINK_VERSION "3"
+#define FLEET_LINK_VERSION "4"
 // hid_bridge.ino: the board's own command handler (the app's, the CLI's and USB serial's lines) and its status.
 String board(const String &line, const String &id, char who);
 String statusJson(bool full, char who);
@@ -104,6 +105,40 @@ static int request(Http &h, const String &base, const String &key, bool post, co
   }
   resp = code > 0 ? h.http.getString() : String();
   h.http.end();
+  return code;
+}
+
+// `snap`: the stored video (video_link.h) as the body, pulled a piece at a time while HTTPClient sends it.
+class SnapBody : public Stream {
+ public:
+  explicit SnapBody(VideoUpload &u) : u(u) {}
+  int available() override { return (int)(u.size - u.done); }
+  size_t readBytes(char *b, size_t n) override { return video_upload_read(u, (uint8_t *)b, n); }
+  int read() override {
+    uint8_t c;
+    return video_upload_read(u, &c, 1) ? c : -1;
+  }
+  int peek() override { return -1; }
+  size_t write(uint8_t) override { return 0; }
+
+ private:
+  VideoUpload &u;
+};
+
+static int uploadSnap(Http &h, const String &base, const String &key, const char *id, VideoUpload &u, String &resp) {
+  bool secure = base.startsWith("https://");
+  NetworkClient &client = secure ? static_cast<NetworkClient &>(h.tls) : h.plain;
+  h.http.setReuse(true);
+  h.http.setConnectTimeout(10000);
+  h.http.setTimeout(30000);  // MBs over the board's Wi-Fi, and the server's answer after them
+  if (!h.http.begin(client, base + "/api/v1/esp32/fleet/commands/" + id + "/snap")) return -1;
+  h.http.addHeader("X-Device-Key", key);
+  h.http.addHeader("Content-Type", "video/h264");
+  SnapBody body(u);
+  int code = h.http.sendRequest("POST", &body, u.size);
+  resp = code > 0 ? h.http.getString() : String();
+  h.http.end();
+  h.http.setTimeout(10000);
   return code;
 }
 
@@ -265,10 +300,14 @@ static void fleetTask(void *) {
       }
     }
 
-    if (!failed && (ready || consoleOnly) && now - lastPoll >= POLL_MS) {
+    // While an intent runs, only a `snap` (the screen, to watch the run) is taken.
+    bool snapOnly = busy && !ackCount;
+    if (!failed && (ready || consoleOnly || snapOnly) && now - lastPoll >= POLL_MS) {
       lastPoll = now;
       int code = request(*h, url, key, false,
-                         consoleOnly ? "/api/v1/esp32/fleet/commands?limit=1&types=board" : "/api/v1/esp32/fleet/commands?limit=1",
+                         ready         ? "/api/v1/esp32/fleet/commands?limit=1"
+                         : consoleOnly ? "/api/v1/esp32/fleet/commands?limit=1&types=board,snap"
+                                       : "/api/v1/esp32/fleet/commands?limit=1&types=snap",
                          nullptr, resp);
       if (code >= 200 && code < 300) {
         cJSON *r = cJSON_Parse(resp.c_str());
@@ -277,7 +316,39 @@ static void fleetTask(void *) {
         char *one = first ? cJSON_PrintUnformatted(first) : nullptr;
         cJSON_Delete(r);
         fleet_cmd *c = one ? (fleet_cmd *)heap_caps_malloc(sizeof(fleet_cmd), MALLOC_CAP_SPIRAM) : nullptr;
-        if (c && fleet_parse_command(one, c)) {
+        bool parsed = c && fleet_parse_command(one, c);
+        if (parsed && c->kind == FLEET_CMD_SNAP) {
+          // The server finishes the command from the upload (it decodes the picture); the board acks only a failure.
+          String err;
+          VideoUpload *u = (VideoUpload *)heap_caps_malloc(sizeof(VideoUpload), MALLOC_CAP_SPIRAM);
+          if (!u) {
+            err = "no memory";
+          } else if (video_upload_begin(*u, err)) {
+            uint32_t t0 = millis();
+            int up = uploadSnap(*h, url, key, c->id, *u, resp);
+            if (up >= 200 && up < 300) {
+              note("snap %s: %u KB, %d AUs%s in %lu ms", c->id, (unsigned)(u->size / 1024), u->r.aus,
+                   u->r.partial ? " (partial)" : "", (unsigned long)(millis() - t0));
+            } else if (up == 404 || up == 409 || up == 400) {
+              note("snap %s refused: HTTP %d", c->id, up);  // cancelled or not ours: nothing to ack
+            } else {
+              err = "upload failed: " + failure(*h, url, up);
+              h->http.end();
+              h->tls.stop();
+              h->plain.stop();
+            }
+            video_upload_end(*u);
+          }
+          if (u) heap_caps_free(u);
+          if (err.length()) {
+            note("snap %s: %s", c->id, err.c_str());
+            size_t o = snprintf(result, RESULT_CAP, "{\"error\":");
+            o += fleet_json_str(result + o, RESULT_CAP - o, err.c_str());
+            snprintf(result + o, RESULT_CAP > o ? RESULT_CAP - o : 0, "}");
+            queueAck(c->id, "failed", result);
+          }
+          beatSoon = true;
+        } else if (parsed) {
           char err[FLEET_ERR_MAX + 1];
           bool ok;
           {

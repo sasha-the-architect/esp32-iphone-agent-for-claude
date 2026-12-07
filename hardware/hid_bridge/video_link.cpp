@@ -535,3 +535,74 @@ VideoDiag video_diag() {
   xSemaphoreGive(lock);
   return d;
 }
+
+// ---- the fleet link's `snap`: the stored video as one stream (video_link.h, src/video/gop_read.h) ----
+
+bool video_upload_begin(VideoUpload &u, String &err) {
+  memset(&u, 0, sizeof u);
+  if (!lock) { err = "no video"; return false; }
+  xSemaphoreTake(lock, portMAX_DELAY);
+  int got = gop_read_begin(&u.r, &gop, &tail, tailLive, tailTrimmed);
+  if (got == GOP_READ_OK && u.r.largest <= SCRATCH_CAP)
+    u.buf = (uint8_t *)heap_caps_malloc(u.r.largest, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (u.buf) {
+    u.bufCap = u.r.largest;
+    memcpy(u.buf, gop.cfg, gop.cfg_len);  // the stream starts with SPS/PPS
+    u.bufLen = gop.cfg_len;
+    u.size = u.r.size;
+  }
+  xSemaphoreGive(lock);
+  if (got == GOP_READ_NONE) {
+    err = airplay_state() == AIRPLAY_STREAMING ? "waiting for a keyframe from the iPhone (change what is on screen)"
+                                               : "no video: start Screen Mirroring on the iPhone to the board";
+    return false;
+  }
+  if (got == GOP_READ_FROZEN) {
+    err = "the stored video is frozen and lost frames since (restart Screen Mirroring on the iPhone)";
+    return false;
+  }
+  if (!u.buf) {
+    err = "no memory for a " + String((unsigned)(u.r.largest / 1024)) + " KB frame";
+    return false;
+  }
+  return true;
+}
+
+static bool uploadNext(VideoUpload &u) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  size_t len = 0;
+  const uint8_t *au = gop_read_next(&u.r, &gop, &tail, tailLive, u.bufCap, &len);
+  if (au) memcpy(u.buf, au, len);  // before the lock goes: the AirPlay task moves the arenas
+  xSemaphoreGive(lock);
+  if (!au) return false;
+  u.bufLen = len;
+  u.bufPos = 0;
+  return true;
+}
+
+size_t video_upload_read(VideoUpload &u, uint8_t *dst, size_t n) {
+  if (n > u.size - u.done) n = u.size - u.done;
+  size_t out = 0;
+  bool more = true;
+  while (out < n && more) {
+    if (u.bufPos < u.bufLen) {
+      size_t k = min(n - out, u.bufLen - u.bufPos);
+      memcpy(dst + out, u.buf + u.bufPos, k);
+      u.bufPos += k;
+      out += k;
+    } else {
+      more = uploadNext(u);
+    }
+  }
+  if (out < n) {  // the stream is shorter than when it began (squeezed AUs, or partial): zeros the decoder skips
+    memset(dst + out, 0, n - out);
+    out = n;
+  }
+  u.done += out;
+  return out;
+}
+
+void video_upload_end(VideoUpload &u) {
+  if (u.buf) heap_caps_free(u.buf);
+  u.buf = nullptr;
+}

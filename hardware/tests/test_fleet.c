@@ -197,6 +197,10 @@ static void test_cancel_and_stop(void) {
   ready(&f, 0);
   cmd(&c, "{\"id\":\"k3\",\"command_type\":\"tap\",\"payload\":{\"x\":1}}");
   CHECK(!fleet_start(&f, &c, 0, err, sizeof err) && strstr(err, "unsupported"));
+  // `snap` is the link's own (it uploads the video); the state machine never starts it, busy or not
+  cmd(&c, "{\"id\":\"k3s\",\"command_type\":\"snap\",\"payload\":{}}");
+  CHECK(c.kind == FLEET_CMD_SNAP);
+  CHECK(!fleet_start(&f, &c, 0, err, sizeof err) && strstr(err, "unsupported") && !fleet_busy(&f));
   cmd(&c, "{\"id\":\"k4\",\"command_type\":\"run_intent\",\"payload\":{}}");
   CHECK(!fleet_start(&f, &c, 0, err, sizeof err) && strstr(err, "no intent name"));
   cmd(&c, "{\"id\":\"k5\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"Morning feed\"}}");
