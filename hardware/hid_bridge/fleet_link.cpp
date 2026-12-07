@@ -21,7 +21,7 @@
 #include "version.h"
 #include "src/fleet/fleet.h"
 
-#define FLEET_LINK_VERSION "1"
+#define FLEET_LINK_VERSION "2"
 static const uint32_t POLL_MS = 3000;          // ask for a command this often while ready
 static const uint32_t BEAT_IDLE_MS = 15000;    // heartbeat while nothing runs
 static const uint32_t BEAT_BUSY_MS = 5000;     // ... and while a command runs (the server may cancel it)
@@ -34,7 +34,7 @@ static TaskHandle_t task;
 static String cfgUrl, cfgKey;      // NVS "fleet"; changed by `fleet` in loop(), read by the task under mu
 static String boardName;
 static volatile bool beatSoon;
-static char lastNote[120] = "not started";  // what the link did last, for `fleet` (no secrets)
+static char lastNote[200] = "not started";  // what the link did last, for `fleet` (no secrets)
 
 struct Lock {
   Lock() { xSemaphoreTake(mu, portMAX_DELAY); }
@@ -102,6 +102,28 @@ static int request(Http &h, const String &base, const String &key, bool post, co
   resp = code > 0 ? h.http.getString() : String();
   h.http.end();
   return code;
+}
+
+// Why a request failed, for `fleet` and the log: the HTTP status, or for a failed connection the TLS library's own
+// error and whether the name resolved (HTTPClient says "connection refused" for every failed connect).
+static String failure(Http &h, const String &base, int code) {
+  if (code == 401) return "HTTP 401 (wrong device key?)";
+  if (code >= 0) return "HTTP " + String(code);
+  String out = HTTPClient::errorToString(code);
+  if (base.startsWith("https://")) {
+    char e[96] = "";
+    int tlsErr = h.tls.lastError(e, sizeof e);
+    if (tlsErr) out += " (TLS -0x" + String(-tlsErr, HEX) + ": " + e + ")";
+  }
+  int start = base.indexOf("://") + 3;
+  int end = base.indexOf('/', start);
+  String host = base.substring(start, end < 0 ? base.length() : end);
+  int colon = host.indexOf(':');
+  if (colon >= 0) host = host.substring(0, colon);
+  IPAddress ip;
+  out += Network.hostByName(host.c_str(), ip) ? ", dns " + ip.toString() : String(", dns failed");
+  out += ", heap " + String((unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+  return out;
 }
 
 // Acks waiting to go out: a final one must not be lost to a network blip; a newer "running" one replaces the last.
@@ -198,7 +220,7 @@ static void fleetTask(void *) {
         dropAck();
       } else {
         failed = true;
-        note("ack failed: %s", code < 0 ? HTTPClient::errorToString(code).c_str() : String(code).c_str());
+        note("ack failed: %s", failure(*h, url, code).c_str());
       }
     }
 
@@ -233,7 +255,7 @@ static void fleetTask(void *) {
         note(ready ? "online, ready" : "online, not ready: %s", why);
       } else {
         failed = true;
-        note("heartbeat failed: %s", code < 0 ? HTTPClient::errorToString(code).c_str() : (code == 401 ? "HTTP 401 (wrong device key?)" : String(code).c_str()));
+        note("heartbeat failed: %s", failure(*h, url, code).c_str());
       }
     }
 
@@ -267,7 +289,7 @@ static void fleetTask(void *) {
         if (one) cJSON_free(one);
       } else {
         failed = true;
-        note("poll failed: %s", code < 0 ? HTTPClient::errorToString(code).c_str() : String(code).c_str());
+        note("poll failed: %s", failure(*h, url, code).c_str());
       }
     }
 
