@@ -63,7 +63,11 @@ Code: `hardware/hid_bridge/src/fleet/fleet.c` (the state machine, pure C, host t
 
    `1 fleet` shows the settings (the key only as `set`), whether the link is on and what it did last;
    `1 fleet off` forgets them. The same command works from the app's link or a paired `esp32agent` computer.
-5. Within a few seconds the board's heartbeat reaches the dashboard: the device lists the phone's quick intents and
+5. On the iPhone: **AssistiveTouch on** (the pointer) and **Full Keyboard Access off** (Settings › Accessibility ›
+   Keyboards & Typing). Full Keyboard Access takes Space ("Activate") and Tab ("next item") for itself: the board's
+   `type hello world` comes out "helloworld" and `key tab` does nothing, while letters and Enter go through and the
+   board answers `ok` (iPhone 12 Pro, 2026-12-07). Reassigning only Space leaves its other keys taken: turn it off.
+6. Within a few seconds the board's heartbeat reaches the dashboard: the device lists the phone's quick intents and
    says whether it is ready (and why not).
 
 ## Server API (what the board calls)
