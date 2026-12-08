@@ -37,6 +37,18 @@ bool video_upload_begin(VideoUpload &u, String &err);  // false: no picture to s
 size_t video_upload_read(VideoUpload &u, uint8_t *dst, size_t n);
 void video_upload_end(VideoUpload &u);
 
+// The fleet link's live feed (fleet_link.cpp): every AU since the last batch, as frames
+//   [u32 LE length][u8 flags][u32 LE timestamp][data]   flags: LIVE_CONFIG (SPS/PPS), LIVE_IDR
+// The first batch, and the first after a new IDR, start with the config and the whole GOP (catch-up).
+enum { LIVE_CONFIG = 1, LIVE_IDR = 2, LIVE_HDR = 9 };
+struct VideoLive {
+  gop_read r;
+  bool begun;   // r is on a GOP; false: the next fill starts over (config, then the GOP since its IDR)
+  bool start;   // the last fill began a new stream (the server drops what came before it)
+};
+// Fills dst with up to cap bytes; 0 with why set when there is no stream to send (no mirroring, frames lost).
+size_t video_live_fill(VideoLive &l, uint8_t *dst, size_t cap, String &why);
+
 // Running totals for the periodic `diag` lines (diag.cpp): it logs the change over each window.
 struct VideoDiag {
   uint32_t aus, bytes, idrs;  // from AirPlay

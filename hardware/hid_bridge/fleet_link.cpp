@@ -26,7 +26,7 @@
 #include <esp_ota_ops.h>
 #include "src/fleet/fleet.h"
 
-#define FLEET_LINK_VERSION "5"
+#define FLEET_LINK_VERSION "6"
 // hid_bridge.ino: the board's own command handler (the app's, the CLI's and USB serial's lines) and its status.
 String board(const String &line, const String &id, char who);
 String statusJson(bool full, char who);
@@ -35,6 +35,10 @@ static const uint32_t BEAT_IDLE_MS = 15000;    // heartbeat while nothing runs
 static const uint32_t BEAT_BUSY_MS = 5000;     // ... and while a command runs (the server may cancel it)
 static const uint32_t RETRY_MIN_MS = 2000, RETRY_MAX_MS = 60000;  // after a network error, doubling
 static const size_t RESULT_CAP = 4096, STATE_CAP = 4096, BODY_CAP = 8192;  // all in PSRAM
+// The live feed: a batch of video (PSRAM, only while someone watches), sent this often; the server's `live` keeps it
+// on for LIVE_HOLD_MS (it says so in every poll and live answer while the device page shows the feed).
+static const size_t LIVE_CAP = 320 * 1024;
+static const uint32_t LIVE_MS = 250, LIVE_IDLE_MS = 2000, LIVE_HOLD_MS = 10000;
 
 static fleet *core;                // in PSRAM: internal RAM is short on the USB+BLE image
 static SemaphoreHandle_t mu;
@@ -218,6 +222,26 @@ static String installImage(Http &h, const String &base, const String &key, const
   return werr.length() ? werr : String("not installed");
 }
 
+// The live feed's batch (video_link.h frames). Its answer says whether to go on (`live`) and whether to start over
+// from the GOP (`restart`: a new viewer, or the server dropped what it had).
+static int postLive(Http &h, const String &base, const String &key, const uint8_t *p, size_t n, bool start,
+                    const String &why, String &resp) {
+  bool secure = base.startsWith("https://");
+  NetworkClient &client = secure ? static_cast<NetworkClient &>(h.tls) : h.plain;
+  h.http.setReuse(true);
+  h.http.setTimeout(20000);
+  if (!h.http.begin(client, base + "/api/v1/esp32/fleet/live")) return -1;
+  h.http.addHeader("X-Device-Key", key);
+  h.http.addHeader("Content-Type", "application/octet-stream");
+  if (start) h.http.addHeader("X-Live-Start", "1");
+  if (why.length()) h.http.addHeader("X-Live-Why", why);
+  int code = h.http.POST(const_cast<uint8_t *>(n ? p : (const uint8_t *)""), n);
+  resp = code > 0 ? h.http.getString() : String();
+  h.http.end();
+  h.http.setTimeout(10000);
+  return code;
+}
+
 // Why a request failed, for `fleet` and the log: the HTTP status, or for a failed connection the TLS library's own
 // error and whether the name resolved (HTTPClient says "connection refused" for every failed connect).
 static String failure(Http &h, const String &base, int code) {
@@ -279,10 +303,15 @@ static void fleetTask(void *) {
   char *result = (char *)heap_caps_malloc(RESULT_CAP, MALLOC_CAP_SPIRAM);
   for (Ack &a : acks) a.result = (char *)heap_caps_malloc(RESULT_CAP, MALLOC_CAP_SPIRAM);
   uint32_t lastBeat = 0, lastPoll = 0, retryAt = 0, retryMs = RETRY_MIN_MS;
+  VideoLive *live = (VideoLive *)heap_caps_calloc(1, sizeof(VideoLive), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  uint8_t *liveBuf = nullptr;
+  uint32_t liveUntil = 0, lastLive = 0;
+  bool liveFull = false;  // the last batch was full: more is waiting (a catch-up), send again at once
   bool wasActive = false;
   String resp;
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(500));
+    bool liveOn = liveUntil && (int32_t)(millis() - liveUntil) < 0;
+    vTaskDelay(pdMS_TO_TICKS(liveOn ? (liveFull ? 1 : LIVE_MS) : 500));
     String url, key;
     {
       Lock l;
@@ -388,6 +417,7 @@ static void fleetTask(void *) {
                          nullptr, resp);
       if (code >= 200 && code < 300) {
         cJSON *r = cJSON_Parse(resp.c_str());
+        if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "live"))) liveUntil = (millis() + LIVE_HOLD_MS) | 1;
         const cJSON *cmds = r ? cJSON_GetObjectItemCaseSensitive(r, "commands") : nullptr;
         const cJSON *first = cJSON_IsArray(cmds) ? cJSON_GetArrayItem(cmds, 0) : nullptr;
         char *one = first ? cJSON_PrintUnformatted(first) : nullptr;
@@ -473,6 +503,41 @@ static void fleetTask(void *) {
         failed = true;
         note("poll failed: %s", failure(*h, url, code).c_str());
       }
+    }
+
+    // The live feed: while the dashboard says someone watches, send what the video got since the last batch.
+    liveOn = liveUntil && (int32_t)(millis() - liveUntil) < 0;
+    liveFull = false;
+    if (!failed && liveOn && live) {
+      if (!liveBuf) {
+        liveBuf = (uint8_t *)heap_caps_malloc(LIVE_CAP, MALLOC_CAP_SPIRAM);
+        live->begun = false;  // a new feed starts from the GOP
+        if (liveBuf) note("live: on");
+      }
+      if (liveBuf) {
+        String why;
+        size_t n = video_live_fill(*live, liveBuf, LIVE_CAP, why);
+        if (n || millis() - lastLive >= LIVE_IDLE_MS) {
+          int code = postLive(*h, url, key, liveBuf, n, live->start, why, resp);
+          if (code >= 200 && code < 300) {
+            lastLive = millis();
+            liveFull = n > LIVE_CAP / 2;
+            cJSON *r = cJSON_Parse(resp.c_str());
+            liveUntil = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "live")) ? (millis() + LIVE_HOLD_MS) | 1 : 0;
+            if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "restart"))) live->begun = false;
+            cJSON_Delete(r);
+          } else {
+            failed = true;
+            live->begun = false;  // the server may not have this batch: start over
+            note("live failed: %s", failure(*h, url, code).c_str());
+          }
+        }
+      }
+    } else if (liveBuf && !liveOn) {
+      heap_caps_free(liveBuf);
+      liveBuf = nullptr;
+      liveUntil = 0;
+      note("live: off");
     }
 
     if (failed) {  // back off; the connection is reopened on the next request

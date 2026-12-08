@@ -36,6 +36,7 @@ int gop_read_begin(gop_read *r, const gop_buf *gop, const gop_buf *tail, bool ta
 
 const uint8_t *gop_read_next(gop_read *r, const gop_buf *gop, const gop_buf *tail, bool tail_live, size_t cap,
                              size_t *len) {
+  r->blocked = false;
   if (r->partial) return NULL;
   if (gop->gen != r->gen) {  // a new IDR: the AUs still to read went with the old GOP
     r->partial = true;
@@ -45,10 +46,12 @@ const uint8_t *gop_read_next(gop_read *r, const gop_buf *gop, const gop_buf *tai
     // by id, not index: a squeeze (unreferenced AUs dropped) moves the indexes, and those AUs need not be read
     int i = r->started ? gop_after(gop, r->last_id) : 0;
     if (i < gop->n && gop->aus[i].id <= r->end_id) {
-      if (gop->aus[i].len > cap) { r->partial = true; return NULL; }
+      if (gop->aus[i].len > cap) { r->blocked = true; return NULL; }
       r->last_id = gop->aus[i].id;
       r->started = true;
       r->aus++;
+      r->last_idr = gop->aus[i].idr;
+      r->last_ts = gop->aus[i].ts;
       *len = gop->aus[i].len;
       return gop->arena + gop->aus[i].off;
     }
@@ -59,13 +62,47 @@ const uint8_t *gop_read_next(gop_read *r, const gop_buf *gop, const gop_buf *tai
   uint32_t want = r->tail_started ? r->last_tail_id + 1 : r->tail_first_id;
   if (want > r->tail_end_id) return NULL;
   int i = tail_live ? first_from(tail, want) : tail->n;
-  if (i >= tail->n || tail->aus[i].id != want || tail->aus[i].len > cap) {
+  if (i >= tail->n || tail->aus[i].id != want) {
     r->partial = true;
     return NULL;
   }
+  if (tail->aus[i].len > cap) { r->blocked = true; return NULL; }
   r->last_tail_id = want;
   r->tail_started = true;
   r->aus++;
+  r->last_idr = false;
+  r->last_ts = tail->aus[i].ts;
   *len = tail->aus[i].len;
   return tail->arena + tail->aus[i].off;
+}
+
+int gop_read_follow(gop_read *r, const gop_buf *gop, const gop_buf *tail, bool tail_live, bool tail_trimmed) {
+  if (gop->gen != r->gen) {  // a new IDR: start over on the new GOP (the old one's rest is gone)
+    if (gop_read_begin(r, gop, tail, tail_live, tail_trimmed) != GOP_READ_OK) {
+      r->gen = gop->gen - 1;  // still not this generation: try again on the next call
+      return GOP_FOLLOW_NONE;
+    }
+    return GOP_FOLLOW_RESTART;
+  }
+  if (r->partial) return GOP_FOLLOW_LOST;
+  if (!r->use_tail) {
+    if (gop->n && gop->aus[gop->n - 1].id > r->end_id) {
+      r->end_id = gop->aus[gop->n - 1].id;
+      return GOP_FOLLOW_MORE;
+    }
+    if (!gop->frozen) return GOP_FOLLOW_NONE;
+    // Full: the AUs since are in the tail, from its first one, unless the ring already dropped some
+    if (!tail_live || tail_trimmed) { r->partial = true; return GOP_FOLLOW_LOST; }
+    if (!tail->n) return GOP_FOLLOW_NONE;
+    r->use_tail = true;
+    r->tail_first_id = tail->aus[0].id;
+    r->tail_end_id = tail->aus[tail->n - 1].id;
+    return GOP_FOLLOW_MORE;
+  }
+  if (!tail_live) { r->partial = true; return GOP_FOLLOW_LOST; }
+  if (tail->n && tail->aus[tail->n - 1].id > r->tail_end_id) {
+    r->tail_end_id = tail->aus[tail->n - 1].id;
+    return GOP_FOLLOW_MORE;
+  }
+  return GOP_FOLLOW_NONE;
 }

@@ -78,11 +78,12 @@ the ESP32 core; the TLS buffers live in PSRAM (fleet_link.cpp, `fleetCalloc`).
 
 | When | Request | Body / response |
 |---|---|---|
-| every 15 s (5 s while a command runs), and right after a change | `POST /api/v1/esp32/heartbeat` | `{"status":"online","display_name","model","fw","build","fleet_link":"5","transport":"wifi","ip","fleet":{...}}` (`build`: the first 8 hex digits of the running image's ELF SHA-256, all ESP-IDF keeps in RAM; the dashboard matches them against the image); response `{"cancel":true}` stops the running command |
+| every 15 s (5 s while a command runs), and right after a change | `POST /api/v1/esp32/heartbeat` | `{"status":"online","display_name","model","fw","build","fleet_link":"6","transport":"wifi","ip","fleet":{...}}` (`build`: the first 8 hex digits of the running image's ELF SHA-256, all ESP-IDF keeps in RAM; the dashboard matches them against the image); response `{"cancel":true}` stops the running command |
 | every 3 s while ready | `GET /api/v1/esp32/fleet/commands?limit=1` | `{"commands":[{"id","command_type","payload",...}]}`; the server marks the command claimed |
 | every 3 s while not ready (no app) | `…&types=board,snap,ota` | the console, the screen and updates still work without the app |
 | every 3 s while an intent runs | `…&types=snap` | the screen, to watch the run |
 | for an `ota` | `GET /api/v1/esp32/firmware/{image_id}.bin` | the image, checked against the command's `size` and `sha256` |
+| while a page watches (the poll's `"live":true`) | `POST /api/v1/esp32/fleet/live` | the live feed (below); answer `{"live":bool,"restart":bool}` |
 | for a `snap` | `POST /api/v1/esp32/fleet/commands/{id}/snap` | the stored video, `Content-Type: video/h264`, `Content-Length` (see `snap` below); the server finishes the command |
 | on start, on help, at the end | `POST /api/v1/esp32/fleet/commands/{id}/ack` | `{"status":"running"\|"success"\|"failed","result":{...},"error"?}` |
 
@@ -133,6 +134,20 @@ frame since, and past a full (frozen) GOP its tail (`src/video/gop_read.c`, host
 - A new keyframe mid-upload ends the stream early (zero-padded): the picture is then the newest frame that made it.
 - Refused, acked `failed` with the reason: no mirroring (`no video: start Screen Mirroring …`), no keyframe yet, or a
   full GOP whose tail lost frames (`… restart Screen Mirroring on the iPhone`).
+
+### The live feed
+
+Not a command: the command poll's answer carries `"live":true` while someone has the device page's live view open.
+The fleet task then sends what the video got since its last batch, every 250 ms (at once while catching up),
+`POST /api/v1/esp32/fleet/live`, as frames `[u32 LE length][u8 flags][u32 LE timestamp][AU]` (flags 1: SPS/PPS,
+2: IDR; video_link.h `video_live_fill`). A stream starts with SPS/PPS and the whole GOP since the last keyframe,
+split into batches of at most 320 KB, the first marked `X-Live-Start: 1`; a new IDR starts a new stream. With nothing
+to send it posts an empty batch with `X-Live-Why` every 2 s. Each answer's `live` keeps it on for 10 s; `restart`
+starts the stream over (the server lost it). The reader follows the stored video by AU id
+(`src/video/gop_read.c`, `gop_read_follow`, host tested): new AUs, a new GOP, the tail past a full GOP; AUs dropped
+before they were read end the stream until the next IDR. The batch buffer (PSRAM) exists only while the feed is on.
+
+The dashboard relays the batches as they are (in memory, `app/live.py`) and the page decodes them with WebCodecs.
 
 ### `ota`: firmware updates from the dashboard
 

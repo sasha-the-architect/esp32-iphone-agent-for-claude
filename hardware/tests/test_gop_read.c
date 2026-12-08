@@ -130,7 +130,79 @@ static void test_frozen_with_tail(void) {
   CHECK(gop_read_begin(&r, &gop, &tail, false, false) == GOP_READ_FROZEN);
 }
 
+// Reads what follow made readable, with a cap: the tags in order.
+static int read_cap(gop_read *r, char *tags, bool tail_live, size_t cap) {
+  int n = 0;
+  size_t len;
+  const uint8_t *p;
+  while ((p = gop_read_next(r, &gop, &tail, tail_live, cap, &len))) tags[n++] = (char)p[5];
+  tags[n] = 0;
+  return n;
+}
+
+static void test_follow(void) {
+  gop_read r;
+  char tags[80];
+  fresh(400, 100);
+  push(0x65, 'I', 50);
+  push(0x41, 'a', 10);
+  CHECK(gop_read_begin(&r, &gop, &tail, false, false) == GOP_READ_OK);
+  CHECK(read_all(&r, tags, false) == 2 && !strcmp(tags, "Ia") && r.last_idr == false);
+  CHECK(gop_read_follow(&r, &gop, &tail, false, false) == GOP_FOLLOW_NONE);  // nothing new yet
+  push(0x41, 'b', 10);
+  push(0x41, 'c', 10);
+  CHECK(gop_read_follow(&r, &gop, &tail, false, false) == GOP_FOLLOW_MORE);
+  CHECK(read_all(&r, tags, false) == 2 && !strcmp(tags, "bc"));
+
+  // an AU that does not fit the room left is not read now, and not lost
+  push(0x41, 'd', 60);
+  CHECK(gop_read_follow(&r, &gop, &tail, false, false) == GOP_FOLLOW_MORE);
+  CHECK(read_cap(&r, tags, false, 40) == 0 && r.blocked && !r.partial);
+  CHECK(read_cap(&r, tags, false, 4096) == 1 && !strcmp(tags, "d") && !r.blocked);
+
+  // a new IDR: start over on the new GOP, from its IDR
+  push(0x65, 'J', 50);
+  push(0x41, 'e', 10);
+  CHECK(gop_read_follow(&r, &gop, &tail, false, false) == GOP_FOLLOW_RESTART);
+  CHECK(read_all(&r, tags, false) == 2 && !strcmp(tags, "Je"));
+
+  // the GOP fills: the stream goes on in the tail, from its first AU
+  push(0x41, 'f', 200);  // 55 + 15 + 205 = 275 of 400
+  push(0x41, 'g', 200);  // does not fit: frozen at 'f'
+  CHECK(gop.frozen);
+  ring('g', 20);
+  CHECK(gop_read_follow(&r, &gop, &tail, true, false) == GOP_FOLLOW_MORE);  // 'f' first
+  CHECK(read_all(&r, tags, true) == 1 && !strcmp(tags, "f"));
+  CHECK(gop_read_follow(&r, &gop, &tail, true, false) == GOP_FOLLOW_MORE);  // then the tail
+  CHECK(read_all(&r, tags, true) == 1 && !strcmp(tags, "g"));
+  ring('h', 20);
+  CHECK(gop_read_follow(&r, &gop, &tail, true, false) == GOP_FOLLOW_MORE);
+  CHECK(read_all(&r, tags, true) == 1 && !strcmp(tags, "h"));
+  CHECK(gop_read_follow(&r, &gop, &tail, true, false) == GOP_FOLLOW_NONE);
+
+  // the ring drops AUs the feed has not read: lost until the next IDR
+  for (char t = 'i'; t <= 'm'; t++) ring(t, 20);  // 100-byte ring: 'i' goes before it is read
+  CHECK(gop_read_follow(&r, &gop, &tail, true, true) == GOP_FOLLOW_MORE);
+  CHECK(read_all(&r, tags, true) == 0 && r.partial);
+  CHECK(gop_read_follow(&r, &gop, &tail, true, true) == GOP_FOLLOW_LOST);
+  push(0x65, 'K', 30);
+  CHECK(gop_read_follow(&r, &gop, &tail, false, false) == GOP_FOLLOW_RESTART);
+  CHECK(read_all(&r, tags, false) == 1 && !strcmp(tags, "K") && r.last_idr);
+
+  // a GOP that filled before the feed reached the tail, after the ring dropped its start: lost
+  fresh(200, 60);
+  push(0x65, 'I', 100);
+  push(0x41, 'a', 40);
+  CHECK(gop_read_begin(&r, &gop, &tail, false, false) == GOP_READ_OK);
+  CHECK(read_all(&r, tags, false) == 2);
+  push(0x41, 'b', 60);  // freezes
+  ring('b', 30);
+  ring('c', 30);  // 60-byte ring: drops 'b'
+  CHECK(gop_read_follow(&r, &gop, &tail, true, true) == GOP_FOLLOW_LOST);
+}
+
 int main(void) {
+  test_follow();
   test_nothing_yet();
   test_gop_up_to_now();
   test_new_idr_mid_read();

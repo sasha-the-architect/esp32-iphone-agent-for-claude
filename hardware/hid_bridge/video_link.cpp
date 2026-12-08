@@ -606,3 +606,51 @@ void video_upload_end(VideoUpload &u) {
   if (u.buf) heap_caps_free(u.buf);
   u.buf = nullptr;
 }
+
+// ---- the fleet link's live feed (video_link.h) ----
+
+static size_t liveFrame(uint8_t *dst, const uint8_t *p, size_t n, uint8_t flags, uint32_t ts) {
+  uint32_t len = n;
+  memcpy(dst, &len, 4);  // little-endian, as the ESP32 is
+  dst[4] = flags;
+  memcpy(dst + 5, &ts, 4);
+  memcpy(dst + LIVE_HDR, p, n);
+  return LIVE_HDR + n;
+}
+
+size_t video_live_fill(VideoLive &l, uint8_t *dst, size_t cap, String &why) {
+  l.start = false;
+  if (!lock) { why = "no video"; return 0; }
+  size_t o = 0;
+  int state = GOP_READ_OK;
+  xSemaphoreTake(lock, portMAX_DELAY);
+  bool config = false;
+  if (!l.begun) {
+    state = gop_read_begin(&l.r, &gop, &tail, tailLive, tailTrimmed);
+    config = l.begun = state == GOP_READ_OK;
+  } else {
+    int f = gop_read_follow(&l.r, &gop, &tail, tailLive, tailTrimmed);
+    if (f == GOP_FOLLOW_RESTART) config = true;
+    if (f == GOP_FOLLOW_LOST) { l.begun = false; state = GOP_READ_FROZEN; }
+  }
+  if (config && gop.cfg_len + LIVE_HDR <= cap) {
+    o += liveFrame(dst, gop.cfg, gop.cfg_len, LIVE_CONFIG, gop.cfg_ts);
+    l.start = true;
+  }
+  if (l.begun) {
+    size_t len;
+    const uint8_t *au;
+    while (cap - o > LIVE_HDR && (au = gop_read_next(&l.r, &gop, &tail, tailLive, cap - o - LIVE_HDR, &len)))
+      o += liveFrame(dst + o, au, len, l.r.last_idr ? LIVE_IDR : 0, l.r.last_ts);
+    // one AU bigger than a whole batch never goes: the stream waits for the next IDR
+    if (l.r.blocked && o == 0) { l.begun = false; state = GOP_READ_FROZEN; }
+    if (l.r.partial) l.begun = false;  // the next fill starts over
+  }
+  xSemaphoreGive(lock);
+  if (!o && state == GOP_READ_NONE)
+    why = airplay_state() == AIRPLAY_STREAMING ? "waiting for a keyframe from the iPhone"
+                                               : "no video: start Screen Mirroring on the iPhone to the board";
+  else if (!o && state == GOP_READ_FROZEN)
+    why = "the stored video lost frames; it goes on at the iPhone's next keyframe (or restart Screen Mirroring)";
+  return o;
+}
