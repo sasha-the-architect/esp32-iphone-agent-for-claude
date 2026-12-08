@@ -43,7 +43,7 @@ static String cfgUrl, cfgKey;      // NVS "fleet"; changed by `fleet` in loop(),
 static String boardName;
 static volatile bool beatSoon;
 static volatile bool reached;  // a heartbeat got through since boot (fleet_reached)
-static char build[17];         // the running image: the first 16 hex digits of its ELF SHA-256 (heartbeat "build")
+static char build[17];         // the running image's ELF SHA-256 (heartbeat "build"): 8 hex digits, all ESP-IDF keeps
 static char lastNote[200] = "not started";  // what the link did last, for `fleet` (no secrets)
 
 struct Lock {
