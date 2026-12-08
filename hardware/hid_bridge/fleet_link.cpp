@@ -507,6 +507,9 @@ void fleet_begin(const String &name) {
     p.end();
   }
   esp_app_get_elf_sha256(build, sizeof build);
+#ifdef BUILD_TAG  // flash.sh --tag N: the same firmware as a distinct image, to test an update from the dashboard
+  board_log("fleet: build tag %d", BUILD_TAG);
+#endif
   mbedtls_platform_set_calloc_free(fleetCalloc, fleetFree);
   // Core 0 at the lowest priority: under AirPlay (5-6), away from loop()'s HID commands on core 1.
   if (xTaskCreatePinnedToCoreWithCaps(fleetTask, "fleet", 12 * 1024, nullptr, 1, &task, 0,

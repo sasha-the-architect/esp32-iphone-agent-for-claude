@@ -4,6 +4,7 @@
 #   --debug       log commands and the AirPlay handshake on USB serial
 #   --sta         test build: join the Wi-Fi in hid_bridge/secrets.h instead of opening a hotspot
 #   --build-only  compile only (prints flash/RAM usage)
+#   --tag N       the same firmware with build tag N in its boot log: a distinct image (build id) to test an update
 #   --name NAME   the board's name in Screen Mirroring and Bluetooth (one word; default ESP32 Agent). The board keeps
 #                 it in NVS, so a later image built without a name (an OTA update, a rollback) shows it too;
 #                 flashing over the wire without --name goes back to the default
@@ -31,9 +32,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 FQBN="esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=8M,PSRAM=opi,PartitionScheme=default_8MB"
 ports() { for p in /dev/cu.usbmodem* /dev/ttyACM*; do [[ -e $p ]] && echo "$p"; done; return 0; }
-PORT="" DEFS="" NAMED=0 BUILD_ONLY=0 OUTPUT=build NOTE4=0 STOPWATCH=0 BLE_HID=0 DUAL=0 USB_ONLY=0 ABS=0 CRASH=0 NAME_NEXT=0
+PORT="" DEFS="" TAG_NEXT=0 NAMED=0 BUILD_ONLY=0 OUTPUT=build NOTE4=0 STOPWATCH=0 BLE_HID=0 DUAL=0 USB_ONLY=0 ABS=0 CRASH=0 NAME_NEXT=0
 DEPRECATED=""
 for a in "$@"; do
+  if (( TAG_NEXT )); then
+    [[ $a =~ ^[0-9]+$ ]] || { echo "--tag takes a number"; exit 1; }
+    DEFS+=" -DBUILD_TAG=$a"; TAG_NEXT=0; continue
+  fi
   if (( NAME_NEXT )); then
     [[ $a =~ ^[A-Za-z0-9]+$ ]] || { echo "--name takes one word of letters and digits"; exit 1; }
     DEFS+=" -DBOARD_NAME=$a"; NAME_NEXT=0 NAMED=1; continue
@@ -45,6 +50,7 @@ for a in "$@"; do
     --dual-hid) DUAL=1 ;;
     --usb-only) USB_ONLY=1 ;;
     --name) NAME_NEXT=1 ;;
+    --tag) TAG_NEXT=1 ;;
     --debug) DEFS+=" -DDEBUG_SERIAL=1" ;;
     --sta) [[ -f hid_bridge/secrets.h ]] || { echo "--sta needs hid_bridge/secrets.h (see secrets.example.h)"; exit 1; }
            DEFS+=" -DSTA_FROM_SECRETS=1" ;;
