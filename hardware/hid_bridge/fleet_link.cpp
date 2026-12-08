@@ -13,6 +13,7 @@
 #include <freertos/idf_additions.h>
 #include <esp_heap_caps.h>
 #include "mbedtls/platform.h"
+#include "mbedtls/sha256.h"
 #include "cJSON.h"
 #include "ble_link.h"
 #include "hid_mode.h"
@@ -20,9 +21,12 @@
 #include "logbuf.h"
 #include "version.h"
 #include "video_link.h"
+#include "ota.h"
+#include <esp_app_desc.h>
+#include <esp_ota_ops.h>
 #include "src/fleet/fleet.h"
 
-#define FLEET_LINK_VERSION "4"
+#define FLEET_LINK_VERSION "5"
 // hid_bridge.ino: the board's own command handler (the app's, the CLI's and USB serial's lines) and its status.
 String board(const String &line, const String &id, char who);
 String statusJson(bool full, char who);
@@ -38,6 +42,8 @@ static TaskHandle_t task;
 static String cfgUrl, cfgKey;      // NVS "fleet"; changed by `fleet` in loop(), read by the task under mu
 static String boardName;
 static volatile bool beatSoon;
+static volatile bool reached;  // a heartbeat got through since boot (fleet_reached)
+static char build[17];         // the running image: the first 16 hex digits of its ELF SHA-256 (heartbeat "build")
 static char lastNote[200] = "not started";  // what the link did last, for `fleet` (no secrets)
 
 struct Lock {
@@ -51,6 +57,7 @@ static bool configured() {
 }
 
 bool fleet_active() { return core && hid_ble() && configured(); }
+bool fleet_reached() { return reached; }
 bool board_fleet_identity() { return fleet_active(); }
 
 static void note(const char *fmt, ...) {
@@ -140,6 +147,75 @@ static int uploadSnap(Http &h, const String &base, const String &key, const char
   h.http.end();
   h.http.setTimeout(10000);
   return code;
+}
+
+static String failure(Http &h, const String &base, int code);
+
+// `ota {image_id, size, sha256}`: downloads the image from the dashboard into the other app slot (ota.h's writer
+// does the flash writes), checked against the SHA-256 the command names. "" when it is in and boots next.
+static String installImage(Http &h, const String &base, const String &key, const cJSON *payload) {
+  const cJSON *jid = cJSON_GetObjectItemCaseSensitive(payload, "image_id");
+  const cJSON *jsize = cJSON_GetObjectItemCaseSensitive(payload, "size");
+  const cJSON *jsha = cJSON_GetObjectItemCaseSensitive(payload, "sha256");
+  if (!cJSON_IsNumber(jid) || !cJSON_IsNumber(jsize) || !cJSON_IsString(jsha) || strlen(jsha->valuestring) != 64)
+    return "usage: ota {\"image_id\":N,\"size\":N,\"sha256\":\"<64 hex>\"}";
+  size_t size = (size_t)jsize->valuedouble;
+  const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
+  if (!slot) return "no update slot on this board";
+  if (size < 1024 || size > slot->size) return "image size " + String((unsigned)size) + " does not fit the slot";
+  String err;
+  OtaWriter *w = ota_writer_start(size, err);
+  if (!w) return err;
+  uint8_t *buf = (uint8_t *)heap_caps_malloc(2048, MALLOC_CAP_SPIRAM);
+  mbedtls_sha256_context sha;
+  mbedtls_sha256_init(&sha);
+  mbedtls_sha256_starts(&sha, 0);
+  size_t got = 0;
+  bool secure = base.startsWith("https://");
+  NetworkClient &client = secure ? static_cast<NetworkClient &>(h.tls) : h.plain;
+  h.http.setReuse(false);  // the connection ends with the reboot anyway
+  h.http.setTimeout(20000);
+  int code = -1;
+  if (buf && h.http.begin(client, base + "/api/v1/esp32/firmware/" + String((long)jid->valuedouble) + ".bin")) {
+    h.http.addHeader("X-Device-Key", key);
+    code = h.http.GET();
+    if (code == 200) {
+      NetworkClient *in = h.http.getStreamPtr();
+      uint32_t last = millis();
+      while (got < size && (int32_t)(millis() - last) < 20000) {
+        int avail = in->available();
+        if (avail <= 0) {
+          if (!in->connected()) break;
+          delay(5);
+          continue;
+        }
+        size_t n = in->readBytes(buf, min((size_t)avail, min((size_t)2048, size - got)));
+        if (!n) continue;
+        mbedtls_sha256_update(&sha, buf, n);
+        if (!ota_writer_put(w, buf, n)) break;
+        got += n;
+        last = millis();
+      }
+    }
+    h.http.end();
+  }
+  h.http.setReuse(true);
+  h.http.setTimeout(10000);
+  uint8_t d[32];
+  char hex[65];
+  mbedtls_sha256_finish(&sha, d);
+  mbedtls_sha256_free(&sha);
+  for (int i = 0; i < 32; i++) sprintf(hex + 2 * i, "%02x", d[i]);
+  bool complete = got == size, matches = complete && !strcasecmp(hex, jsha->valuestring);
+  String werr;
+  bool in = ota_writer_finish(w, matches, werr);
+  if (buf) heap_caps_free(buf);
+  if (in) return "";
+  if (werr.length() && werr != "the download stopped") return werr;  // the writer's own reason (wrong board image, ...)
+  if (code != 200) return "download failed: " + (code > 0 ? "HTTP " + String(code) : failure(h, base, code));
+  if (!complete) return "download stopped at " + String((unsigned)got) + " of " + String((unsigned)size) + " bytes";
+  if (!matches) return "the image does not match its sha256";
+  return werr.length() ? werr : String("not installed");
 }
 
 // Why a request failed, for `fleet` and the log: the HTTP status, or for a failed connection the TLS library's own
@@ -280,12 +356,13 @@ static void fleetTask(void *) {
       size_t o = snprintf(body, BODY_CAP, "{\"status\":\"online\",\"display_name\":");
       o += fleet_json_str(body + o, BODY_CAP - o, boardName.c_str());
       snprintf(body + o, BODY_CAP > o ? BODY_CAP - o : 0,
-               ",\"model\":\"ESP32-S3\",\"fw\":\"%s\",\"fleet_link\":\"%s\",\"transport\":\"wifi\",\"ip\":\"%s\",\"fleet\":%s}",
-               FW_VERSION, FLEET_LINK_VERSION, net_ip().c_str(), state);
+               ",\"model\":\"ESP32-S3\",\"fw\":\"%s\",\"build\":\"%s\",\"fleet_link\":\"%s\",\"transport\":\"wifi\",\"ip\":\"%s\",\"fleet\":%s}",
+               FW_VERSION, build, FLEET_LINK_VERSION, net_ip().c_str(), state);
       int code = request(*h, url, key, true, "/api/v1/esp32/heartbeat", body, resp);
       if (code >= 200 && code < 300) {
         beatSoon = false;
         lastBeat = now;
+        reached = true;
         cJSON *r = cJSON_Parse(resp.c_str());
         if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "cancel"))) {
           Lock l;
@@ -306,7 +383,7 @@ static void fleetTask(void *) {
       lastPoll = now;
       int code = request(*h, url, key, false,
                          ready         ? "/api/v1/esp32/fleet/commands?limit=1"
-                         : consoleOnly ? "/api/v1/esp32/fleet/commands?limit=1&types=board,snap"
+                         : consoleOnly ? "/api/v1/esp32/fleet/commands?limit=1&types=board,snap,ota"
                                        : "/api/v1/esp32/fleet/commands?limit=1&types=snap",
                          nullptr, resp);
       if (code >= 200 && code < 300) {
@@ -346,6 +423,32 @@ static void fleetTask(void *) {
             o += fleet_json_str(result + o, RESULT_CAP - o, err.c_str());
             snprintf(result + o, RESULT_CAP > o ? RESULT_CAP - o : 0, "}");
             queueAck(c->id, "failed", result);
+          }
+          beatSoon = true;
+        } else if (parsed && c->kind == FLEET_CMD_OTA) {
+          // Taken only while nothing runs (the poll asks for it then). In: ack, then boot the new image; it keeps
+          // itself only once it reaches the dashboard (hid_bridge.ino), so a bad one goes back to this one.
+          cJSON *whole = cJSON_Parse(one);
+          const cJSON *p = whole ? cJSON_GetObjectItemCaseSensitive(whole, "payload") : nullptr;
+          note("command %s (ota): downloading", c->id);
+          uint32_t t0 = millis();
+          String err = installImage(*h, url, key, p);
+          cJSON_Delete(whole);
+          if (err.length()) {
+            note("ota %s: %s", c->id, err.c_str());
+            size_t o = snprintf(result, RESULT_CAP, "{\"error\":");
+            o += fleet_json_str(result + o, RESULT_CAP - o, err.c_str());
+            snprintf(result + o, RESULT_CAP > o ? RESULT_CAP - o : 0, ",\"build\":\"%s\"}", build);
+            queueAck(c->id, "failed", result);
+          } else {
+            snprintf(result, RESULT_CAP, "{\"rebooting\":true,\"from_build\":\"%s\",\"seconds\":%lu}", build,
+                     (unsigned long)((millis() - t0) / 1000));
+            snprintf(body, BODY_CAP, "{\"status\":\"running\",\"result\":%s}", result);
+            // running, not success: the dashboard marks it done when the new build says hello
+            int code = request(*h, url, key, true, String("/api/v1/esp32/fleet/commands/") + c->id + "/ack", body, resp);
+            note("ota %s: in, rebooting (ack HTTP %d)", c->id, code);
+            delay(500);
+            ESP.restart();
           }
           beatSoon = true;
         } else if (parsed) {
@@ -403,6 +506,7 @@ void fleet_begin(const String &name) {
     if (p.isKey("key")) cfgKey = p.getString("key");
     p.end();
   }
+  esp_app_get_elf_sha256(build, sizeof build);
   mbedtls_platform_set_calloc_free(fleetCalloc, fleetFree);
   // Core 0 at the lowest priority: under AirPlay (5-6), away from loop()'s HID commands on core 1.
   if (xTaskCreatePinnedToCoreWithCaps(fleetTask, "fleet", 12 * 1024, nullptr, 1, &task, 0,

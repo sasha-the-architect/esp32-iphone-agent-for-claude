@@ -8,6 +8,8 @@
 #include <esp_random.h>
 #include "mbedtls/sha256.h"
 #include "src/net/lan_lock.h"
+#include <freertos/stream_buffer.h>
+#include <esp_heap_caps.h>
 
 const uint16_t PORT = 7300;
 const int IDLE_MS = 5000;  // no bytes for this long: the app is gone
@@ -223,4 +225,126 @@ void ota_confirm() {
   if (state != ESP_OTA_IMG_PENDING_VERIFY) return;
   esp_ota_mark_app_valid_cancel_rollback();
   board_log("ota: new firmware confirmed");
+}
+
+bool ota_pending() {
+  esp_ota_img_states_t state;
+  return esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+         state == ESP_OTA_IMG_PENDING_VERIFY;
+}
+
+void ota_rollback() {
+  if (!ota_pending()) return;
+  board_log("ota: the new firmware never reached the dashboard; going back to the previous one");
+  delay(200);
+  esp_ota_mark_app_invalid_rollback_and_reboot();
+}
+
+// ---- the fleet link's update (ota.h) ----
+
+static const size_t WRITER_STORE = 16 * 1024;  // bytes in flight between the link and the writer (PSRAM)
+
+struct OtaWriter {
+  StreamBufferHandle_t sb;
+  StaticStreamBuffer_t ctrl;
+  uint8_t *store;
+  size_t size;
+  volatile bool failed;
+  volatile int decision;  // 0 not yet, 1 commit, -1 throw away
+  char err[96];
+  SemaphoreHandle_t done;
+};
+
+static void writerFail(OtaWriter *w, const char *why) {
+  if (!w->failed) snprintf(w->err, sizeof w->err, "%s", why);
+  w->failed = true;
+}
+
+static void writerTask(void *arg) {
+  OtaWriter *w = (OtaWriter *)arg;
+  uint8_t *buf = (uint8_t *)heap_caps_malloc(4096, MALLOC_CAP_SPIRAM);
+  uint8_t header[USB_APP_PREFIX_SIZE];
+  size_t got = 0, have = 0;
+  bool begun = false;
+  if (!buf) writerFail(w, "no memory");
+  else if (!Update.begin(w->size, U_FLASH)) writerFail(w, Update.errorString());
+  else begun = true;
+  busy = begun;
+  while (!w->failed && got < w->size) {
+    size_t n = xStreamBufferReceive(w->sb, buf, 4096, pdMS_TO_TICKS(500));
+    if (!n) {
+      if (w->decision) writerFail(w, "the download stopped");
+      continue;
+    }
+    if (have < sizeof header) {  // the board it is for, before any of it is written
+      size_t k = min(n, sizeof header - have);
+      memcpy(header + have, buf, k);
+      have += k;
+      if (have == sizeof header && !imageFits(header, have)) { writerFail(w, "wrong board image"); break; }
+    }
+    if (Update.write(buf, n) != n) { writerFail(w, Update.errorString()); break; }
+    got += n;
+  }
+  while (!w->failed && !w->decision) vTaskDelay(pdMS_TO_TICKS(10));
+  if (!w->failed && w->decision > 0) {
+    if (!Update.end()) writerFail(w, Update.errorString());  // sets the boot slot
+  } else if (begun && Update.isRunning()) {
+    Update.abort();
+  }
+  busy = false;
+  if (buf) heap_caps_free(buf);
+  xSemaphoreGive(w->done);
+  vTaskDelete(NULL);
+}
+
+OtaWriter *ota_writer_start(size_t size, String &err) {
+  if (busy) { err = "an update is already running"; return nullptr; }
+  size_t heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  if (heap < OTA_HEAP_MIN) { err = "low memory (internal heap " + String((unsigned)heap) + "), try again"; return nullptr; }
+  OtaWriter *w = (OtaWriter *)heap_caps_calloc(1, sizeof(OtaWriter), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  uint8_t *store = (uint8_t *)heap_caps_malloc(WRITER_STORE + 1, MALLOC_CAP_SPIRAM);
+  SemaphoreHandle_t done = xSemaphoreCreateBinary();
+  if (!w || !store || !done) {
+    heap_caps_free(w); heap_caps_free(store);
+    if (done) vSemaphoreDelete(done);
+    err = "no memory";
+    return nullptr;
+  }
+  w->store = store;
+  w->size = size;
+  w->done = done;
+  w->sb = xStreamBufferCreateStatic(WRITER_STORE, 1, store, &w->ctrl);
+  // Stack in internal RAM: flash writes turn the PSRAM cache off.
+  if (!w->sb || xTaskCreatePinnedToCore(writerTask, "ota-w", 6144, w, 2, NULL, 0) != pdPASS) {
+    vSemaphoreDelete(done); heap_caps_free(store); heap_caps_free(w);
+    err = "no task";
+    return nullptr;
+  }
+  board_log("ota: installing %u bytes from the dashboard", (unsigned)size);
+  return w;
+}
+
+bool ota_writer_put(OtaWriter *w, const uint8_t *p, size_t n) {
+  while (n && !w->failed) {
+    size_t k = xStreamBufferSend(w->sb, p, n, pdMS_TO_TICKS(500));
+    p += k;
+    n -= k;
+  }
+  return !w->failed;
+}
+
+bool ota_writer_finish(OtaWriter *w, bool commit, String &err) {
+  w->decision = commit ? 1 : -1;
+  bool ended = xSemaphoreTake(w->done, pdMS_TO_TICKS(60000)) == pdTRUE;
+  bool ok = ended && !w->failed && commit;
+  if (!ended) err = "the writer did not finish";  // never seen; it is left alone rather than freed under it
+  else if (w->failed) err = w->err;
+  if (ended) {
+    vStreamBufferDelete(w->sb);
+    vSemaphoreDelete(w->done);
+    heap_caps_free(w->store);
+    heap_caps_free(w);
+  }
+  if (ok) board_log("ota: the new firmware is in; it boots next");
+  return ok;
 }

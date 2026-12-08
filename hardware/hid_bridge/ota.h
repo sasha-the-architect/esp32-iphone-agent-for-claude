@@ -16,3 +16,15 @@ static const size_t OTA_HEAP_MIN = 11000;  // internal heap needed to start: tas
 void ota_log_slots();  // which app slot runs and the state of both (ota_begin does it too)
 bool ota_busy();
 void ota_confirm();  // marks the running image good (no-op when it already is)
+bool ota_pending();  // the running image came from an update and is not confirmed yet
+void ota_rollback();  // pending: marks it bad and reboots into the previous image (no-op otherwise)
+
+// The fleet link's update from the dashboard (fleet_link.cpp): its task has its stack in PSRAM, and flash writes
+// need one in internal RAM, so a writer task makes the Update calls on the bytes the link streams in. Checks the
+// image's header (the board it is for) like an update from the app.
+struct OtaWriter;
+OtaWriter *ota_writer_start(size_t size, String &err);  // nullptr: err says why
+bool ota_writer_put(OtaWriter *w, const uint8_t *p, size_t n);  // false: the writer failed (finish says why)
+// commit: the image is complete and checked, set it to boot next; else throw it away. Waits for the writer, frees
+// it; false with err when the image is not in.
+bool ota_writer_finish(OtaWriter *w, bool commit, String &err);

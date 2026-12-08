@@ -201,6 +201,9 @@ static void test_cancel_and_stop(void) {
   cmd(&c, "{\"id\":\"k3s\",\"command_type\":\"snap\",\"payload\":{}}");
   CHECK(c.kind == FLEET_CMD_SNAP);
   CHECK(!fleet_start(&f, &c, 0, err, sizeof err) && strstr(err, "unsupported") && !fleet_busy(&f));
+  cmd(&c, "{\"id\":\"k3o\",\"command_type\":\"ota\",\"payload\":{\"image_id\":3}}");  // the link's own too
+  CHECK(c.kind == FLEET_CMD_OTA);
+  CHECK(!fleet_start(&f, &c, 0, err, sizeof err) && strstr(err, "unsupported") && !fleet_busy(&f));
   cmd(&c, "{\"id\":\"k4\",\"command_type\":\"run_intent\",\"payload\":{}}");
   CHECK(!fleet_start(&f, &c, 0, err, sizeof err) && strstr(err, "no intent name"));
   cmd(&c, "{\"id\":\"k5\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"Morning feed\"}}");

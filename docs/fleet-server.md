@@ -43,7 +43,8 @@ Code: `hardware/hid_bridge/src/fleet/fleet.c` (the state machine, pure C, host t
   Screen Mirroring on and a calibrated pointer. If it is not, a run fails with the reason ("the app did not start
   it ...", "the app stopped sending updates ...").
 - **No firmware updates from the app.** This fork never reports `"ota":1`, so the app never offers to replace it with
-  the upstream release. Update it over USB (`hardware/flash.sh`).
+  the upstream release. Update it from the dashboard (`ota`, below) once it runs fleet link v5; before that, over
+  USB (`hardware/flash.sh`).
 - **The board's StopWatch identity is a protocol reuse**, not a supported upstream feature: a future app release may
   change those lines. The host tests pin the format this fork speaks.
 
@@ -77,10 +78,11 @@ the ESP32 core; the TLS buffers live in PSRAM (fleet_link.cpp, `fleetCalloc`).
 
 | When | Request | Body / response |
 |---|---|---|
-| every 15 s (5 s while a command runs), and right after a change | `POST /api/v1/esp32/heartbeat` | `{"status":"online","display_name","model","fw","fleet_link":"1","transport":"wifi","ip","fleet":{...}}`; response `{"cancel":true}` stops the running command |
+| every 15 s (5 s while a command runs), and right after a change | `POST /api/v1/esp32/heartbeat` | `{"status":"online","display_name","model","fw","build","fleet_link":"5","transport":"wifi","ip","fleet":{...}}` (`build`: the running image's ELF SHA-256, 16 hex); response `{"cancel":true}` stops the running command |
 | every 3 s while ready | `GET /api/v1/esp32/fleet/commands?limit=1` | `{"commands":[{"id","command_type","payload",...}]}`; the server marks the command claimed |
-| every 3 s while not ready (no app) | `…&types=board,snap` | the console and the screen still work without the app |
+| every 3 s while not ready (no app) | `…&types=board,snap,ota` | the console, the screen and updates still work without the app |
 | every 3 s while an intent runs | `…&types=snap` | the screen, to watch the run |
+| for an `ota` | `GET /api/v1/esp32/firmware/{image_id}.bin` | the image, checked against the command's `size` and `sha256` |
 | for a `snap` | `POST /api/v1/esp32/fleet/commands/{id}/snap` | the stored video, `Content-Type: video/h264`, `Content-Length` (see `snap` below); the server finishes the command |
 | on start, on help, at the end | `POST /api/v1/esp32/fleet/commands/{id}/ack` | `{"status":"running"\|"success"\|"failed","result":{...},"error"?}` |
 
@@ -99,6 +101,7 @@ Commands:
 | `stop` | `{}` | sends `btn stop` if the phone runs something |
 | `board` | `{"lines":["type hello","key enter"],"gap_ms":100}` | the dashboard's console: runs each line through the board's own command handler (as from the app), one at a time, and acks every reply (`{"replies":[{"line","reply"}]}`). At most 20 lines of 200 bytes; lines that could cut the board off (`fleet …`, `net …`, `hidmode`/`ptrmode …`, `unpair`, `ota`, `snap`/`bench`/`stream`) are refused |
 | `snap` | `{}` | a picture of the screen: uploads the stored Screen Mirroring video (below) |
+| `ota` | `{"image_id":3,"size":1775920,"sha256":"…"}` | a firmware update (below); taken only while nothing runs |
 
 Anything else is acked `failed` ("unsupported command_type"). `timeout_s` is per intent (10 to 3600, default 900);
 at the limit the board sends `btn stop` and the intent fails.
@@ -130,6 +133,20 @@ frame since, and past a full (frozen) GOP its tail (`src/video/gop_read.c`, host
 - A new keyframe mid-upload ends the stream early (zero-padded): the picture is then the newest frame that made it.
 - Refused, acked `failed` with the reason: no mirroring (`no video: start Screen Mirroring …`), no keyframe yet, or a
   full GOP whose tail lost frames (`… restart Screen Mirroring on the iPhone`).
+
+### `ota`: firmware updates from the dashboard
+
+The fleet task downloads the image and hashes it; a writer task with its stack in internal RAM (flash writes turn the
+PSRAM cache off, and the fleet task's stack is in PSRAM) makes the `Update` calls (ota.cpp, `ota_writer_*`), after
+the same header check as an update from the app (`ota_image.h`: an 8 MB `ESPA:usb-8m` app). Only a complete image
+whose SHA-256 matches is set to boot. The board then acks `running {"rebooting":true,"from_build":"…"}` and
+restarts; the server marks the command done when the heartbeat reports the new `build`.
+
+The new image keeps itself only once it reaches the dashboard: on a board with a server set it is confirmed at its
+first good heartbeat, and if none gets through in 10 minutes it marks itself bad and reboots into the previous image
+(the bootloader's rollback; a crash before that rolls back too). So a bad update can never leave a board that the
+dashboard cannot update again. The previous image then heartbeats its old build, and the server fails the command
+("rolled back"). Without a server set, the app's rule is unchanged (confirmed once the app links or after 30 s).
 
 ## Tests
 

@@ -158,6 +158,7 @@ static uint8_t kind_of(const char *type) {
   if (!strcmp(type, "stop")) return FLEET_CMD_STOP;
   if (!strcmp(type, "board")) return FLEET_CMD_BOARD;
   if (!strcmp(type, "snap")) return FLEET_CMD_SNAP;
+  if (!strcmp(type, "ota")) return FLEET_CMD_OTA;
   return FLEET_CMD_UNKNOWN;
 }
 
@@ -228,8 +229,8 @@ bool fleet_parse_command(const char *json, fleet_cmd *out) {
 
 bool fleet_start(fleet *f, const fleet_cmd *c, uint32_t now, char *err, size_t n) {
   if (fleet_busy(f)) { copy(err, n, "busy with another command"); return false; }
-  if (c->kind == FLEET_CMD_UNKNOWN || c->kind == FLEET_CMD_SNAP) {
-    snprintf(err, n, "unsupported command_type '%s': this board runs run_intent, run_intents, stop, board and snap",
+  if (c->kind == FLEET_CMD_UNKNOWN || c->kind == FLEET_CMD_SNAP || c->kind == FLEET_CMD_OTA) {
+    snprintf(err, n, "unsupported command_type '%s': this board runs run_intent, run_intents, stop, board, snap and ota",
              c->type);
     return false;
   }

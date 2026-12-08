@@ -10,6 +10,9 @@ void fleet_poll(bool app, bool hid);
 // On: a server is set and the board is in Bluetooth input mode. Then the board tells the app it takes `ui` and
 // `picks` (status "board":"stopwatch","ui":1) and answers those lines here.
 bool fleet_active();
+// The dashboard answered a heartbeat since boot: a firmware update proved it can still be reached (and so updated
+// again) and is confirmed (hid_bridge.ino, ota.h).
+bool fleet_reached();
 // `fleet` (show), `fleet {"url":"https://...","key":"..."}` (set), `fleet off` (forget): from the app's link, a
 // paired computer or USB serial. The key is never shown.
 String fleet_command(const String &arg);

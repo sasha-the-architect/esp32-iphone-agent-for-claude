@@ -846,7 +846,19 @@ void loop() {
     arb_after(&arb, arb.pressed, "release", true);
   }
   static bool confirmed = false;
-  if (!confirmed && (linked || millis() > 30000)) { ota_confirm(); confirmed = true; }
+#ifdef HID_DUAL
+  // A board on the fleet link is updated from the dashboard, so a new image has to prove it reaches the dashboard
+  // again: confirmed at its first heartbeat, and back to the previous image if none gets through in 10 minutes.
+  // A board updated by the app (no server set) keeps the app's rule below.
+  static const bool viaFleet = fleet_active();
+  if (!confirmed && viaFleet) {
+    if (fleet_reached()) { ota_confirm(); confirmed = true; }
+    else if (millis() > 600000) { ota_rollback(); confirmed = true; }  // no-op unless the image is a pending update
+  }
+#else
+  const bool viaFleet = false;
+#endif
+  if (!confirmed && !viaFleet && (linked || millis() > 30000)) { ota_confirm(); confirmed = true; }
 
   String line;
   // USB serial takes the same `<id> <command>` lines, for debugging from a Mac. Never wait for the rest of a line:
