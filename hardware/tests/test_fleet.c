@@ -237,6 +237,31 @@ static void test_json(void) {
   CHECK(fleet_state_json(&f, 0, small, sizeof small) == need && strlen(small) == sizeof small - 1);
 }
 
+// `wait MS` lines pause the routine without a board command; a bad one goes to the board (and fails there).
+static void test_console_wait(void) {
+  fleet f;
+  fleet_cmd c;
+  char line[FLEET_LINE_MAX + 1], st[16], res[4096], err[160];
+  cmd(&c, "{\"id\":\"w1\",\"command_type\":\"board\",\"payload\":{\"lines\":[\"home\",\"wait 800\",\"click\",\"wait 99999\",\"key esc\",\"wait x\"],\"gap_ms\":100}}");
+  fleet_init(&f);
+  CHECK(fleet_start(&f, &c, 0, err, sizeof err));
+  CHECK(fleet_console_next(&f, 0, line, sizeof line) && !strcmp(line, "home"));
+  fleet_console_reply(&f, "ok", 10);
+  CHECK(!fleet_console_next(&f, 109, line, sizeof line));  // the gap
+  CHECK(!fleet_console_next(&f, 110, line, sizeof line));  // `wait 800` done here: its pause starts
+  CHECK(!fleet_console_next(&f, 909, line, sizeof line));
+  CHECK(fleet_console_next(&f, 910, line, sizeof line) && !strcmp(line, "click"));
+  fleet_console_reply(&f, "ok", 920);
+  CHECK(!fleet_console_next(&f, 1020, line, sizeof line));  // `wait 99999`: capped at 30 s
+  CHECK(!fleet_console_next(&f, 1020 + FLEET_WAIT_MAX_MS - 1, line, sizeof line));
+  CHECK(fleet_console_next(&f, 1020 + FLEET_WAIT_MAX_MS, line, sizeof line) && !strcmp(line, "key esc"));
+  fleet_console_reply(&f, "ok", 40000);
+  CHECK(fleet_console_next(&f, 40100, line, sizeof line) && !strcmp(line, "wait x"));  // not a pause
+  fleet_console_reply(&f, "err unknown command", 40110);
+  CHECK(fleet_take_report(&f, 40110, st, sizeof st, res, sizeof res));
+  CHECK(strstr(res, "{\"line\":\"wait 800\",\"reply\":\"ok\"}") && strstr(res, "\"line\":\"key esc\""));
+}
+
 static void test_console(void) {
   fleet f;
   fleet_cmd c;
@@ -323,6 +348,7 @@ int main(void) {
   test_cancel_and_stop();
   test_json();
   test_console();
+  test_console_wait();
   if (fails) { printf("%d fleet checks failed\n", fails); return 1; }
   puts("fleet: all tests passed");
   return 0;

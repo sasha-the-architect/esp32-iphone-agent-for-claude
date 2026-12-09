@@ -21,12 +21,13 @@
 #include "logbuf.h"
 #include "version.h"
 #include "video_link.h"
+#include "src/airplay/airplay.h"
 #include "ota.h"
 #include <esp_app_desc.h>
 #include <esp_ota_ops.h>
 #include "src/fleet/fleet.h"
 
-#define FLEET_LINK_VERSION "7"
+#define FLEET_LINK_VERSION "8"
 // hid_bridge.ino: the board's own command handler (the app's, the CLI's and USB serial's lines) and its status.
 String board(const String &line, const String &id, char who);
 String statusJson(bool full, char who);
@@ -414,9 +415,15 @@ static void fleetTask(void *) {
       }
       size_t o = snprintf(body, BODY_CAP, "{\"status\":\"online\",\"display_name\":");
       o += fleet_json_str(body + o, BODY_CAP - o, boardName.c_str());
+      // Screen Mirroring: off, connected (the iPhone picked the board, no video yet) or on; and ms since the last
+      // frame (a still screen sends a few a second). The dashboard restarts mirroring from it (device page).
+      int ap = airplay_state();
+      const char *mirror = ap == AIRPLAY_STREAMING ? "on" : ap == AIRPLAY_CONNECTED ? "connected" : "off";
       snprintf(body + o, BODY_CAP > o ? BODY_CAP - o : 0,
-               ",\"model\":\"ESP32-S3\",\"fw\":\"%s\",\"build\":\"%s\",\"fleet_link\":\"%s\",\"transport\":\"wifi\",\"ip\":\"%s\",\"fleet\":%s}",
-               FW_VERSION, build, FLEET_LINK_VERSION, net_ip().c_str(), state);
+               ",\"model\":\"ESP32-S3\",\"fw\":\"%s\",\"build\":\"%s\",\"fleet_link\":\"%s\",\"transport\":\"wifi\",\"ip\":\"%s\","
+               "\"mirror\":\"%s\",\"vage\":%lu,\"up\":%lu,\"fleet\":%s}",
+               FW_VERSION, build, FLEET_LINK_VERSION, net_ip().c_str(), mirror,
+               (unsigned long)video_stats(FROM_APP).age_ms, (unsigned long)(millis() / 1000), state);
       int code = request(*h, url, key, true, "/api/v1/esp32/heartbeat", body, resp);
       if (code >= 200 && code < 300) {
         beatSoon = false;

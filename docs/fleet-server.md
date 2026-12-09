@@ -78,7 +78,7 @@ the ESP32 core; the TLS buffers live in PSRAM (fleet_link.cpp, `fleetCalloc`).
 
 | When | Request | Body / response |
 |---|---|---|
-| every 15 s (5 s while a command runs), and right after a change | `POST /api/v1/esp32/heartbeat` | `{"status":"online","display_name","model","fw","build","fleet_link":"7","transport":"wifi","ip","fleet":{...}}` (`build`: the first 8 hex digits of the running image's ELF SHA-256, all ESP-IDF keeps in RAM; the dashboard matches them against the image); response `{"cancel":true}` stops the running command |
+| every 15 s (5 s while a command runs), and right after a change | `POST /api/v1/esp32/heartbeat` | `{"status":"online","display_name","model","fw","build","fleet_link":"8","transport":"wifi","ip","mirror","vage","up","fleet":{...}}` (`mirror`: Screen Mirroring `off`, `connected` or `on`; `vage`: ms since the last frame; `up`: s since boot; `build`: the first 8 hex digits of the running image's ELF SHA-256, all ESP-IDF keeps in RAM; the dashboard matches them against the image); response `{"cancel":true}` stops the running command |
 | every 3 s while ready | `GET /api/v1/esp32/fleet/commands?limit=1` | `{"commands":[{"id","command_type","payload",...}]}`; the server marks the command claimed |
 | every 3 s while not ready (no app) | `…&types=board,snap,ota` | the console, the screen and updates still work without the app |
 | every 3 s while an intent runs | `…&types=snap` | the screen, to watch the run |
@@ -100,7 +100,7 @@ Commands:
 | `run_intent` | `{"name":"Post draft","timeout_s":900}` | runs one saved intent |
 | `run_intents` | `{"names":["A","B"],"stop_on_failure":true,"timeout_s":900}` | runs them in order (3 s apart, each once the app is idle again); after a failure the rest are skipped unless `stop_on_failure` is false |
 | `stop` | `{}` | sends `btn stop` if the phone runs something |
-| `board` | `{"lines":["type hello","key enter"],"gap_ms":100}` | the dashboard's console: runs each line through the board's own command handler (as from the app), one at a time, and acks every reply (`{"replies":[{"line","reply"}]}`). At most 20 lines of 200 bytes; lines that could cut the board off (`fleet …`, `net …`, `hidmode`/`ptrmode …`, `unpair`, `ota`, `snap`/`bench`/`stream`) are refused |
+| `board` | `{"lines":["type hello","key enter"],"gap_ms":100}` | the dashboard's console: runs each line through the board's own command handler (as from the app), one at a time, and acks every reply (`{"replies":[{"line","reply"}]}`). At most 20 lines of 200 bytes; lines that could cut the board off (`fleet …`, `net …`, `hidmode`/`ptrmode …`, `unpair`, `ota`, `snap`/`bench`/`stream`) are refused. `wait MS` (at most 30000) pauses there without a board command: a routine's steps (the dashboard's Restart mirroring) |
 | `snap` | `{}` | a picture of the screen: uploads the stored Screen Mirroring video (below) |
 | `ota` | `{"image_id":3,"size":1775920,"sha256":"…"}` | a firmware update (below); taken only while nothing runs |
 

@@ -446,6 +446,15 @@ bool fleet_console_next(fleet *f, uint32_t now, char *line, size_t n) {
   while (f->line_cur < f->nlines) {
     if ((int32_t)(now - f->next_at) < 0) return false;
     const char *l = f->lines[f->line_cur];
+    unsigned long ms;
+    char rest;
+    if (sscanf(l, "wait %lu%c", &ms, &rest) == 1) {  // `wait MS`: a pause here (a routine's steps), no board command
+      if (ms > FLEET_WAIT_MAX_MS) ms = FLEET_WAIT_MAX_MS;
+      console_add(f, l, "ok");
+      f->line_cur++;
+      f->next_at = now + (uint32_t)ms;
+      continue;
+    }
     const char *why = fleet_console_refused(l);
     if (!why) {
       copy(line, n, l);

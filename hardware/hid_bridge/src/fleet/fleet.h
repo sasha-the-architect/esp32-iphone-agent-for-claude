@@ -34,6 +34,7 @@ enum {
   FLEET_LINE_GAP_MS = 100,       // between two console lines unless gap_ms says otherwise: iOS drops keys sent
                                  // back to back (upstream's CLI keeps 80 ms, cli/internal/daemon/conn.go KeyGap)
   FLEET_LINE_GAP_MAX_MS = 10000,
+  FLEET_WAIT_MAX_MS = 30000,  // a console `wait MS` line (a routine's pause): at most this long
 };
 
 enum fleet_state { FLEET_NONE, FLEET_WAIT_IDLE, FLEET_STARTING, FLEET_RUNNING, FLEET_ANSWER, FLEET_DONE, FLEET_CONSOLE };
