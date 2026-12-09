@@ -25,6 +25,14 @@ typedef struct {
   uint32_t last_ts;
 } gop_read;
 
+// One AU of the stream, by id: copied out with gop_read_copy a piece at a time, so a reader needs no buffer the size
+// of an AU (PSRAM is short while mirroring: AirPlay closes the mirroring when it cannot get room for a packet).
+typedef struct {
+  uint32_t gen, id, len, ts;
+  bool tail;  // in the tail, not the GOP
+  bool idr;
+} gop_read_au;
+
 // GOP_READ_NONE: nothing decodable yet (no IDR or no SPS/PPS); GOP_READ_FROZEN: the GOP is full and its tail lost
 // AUs (or never started), so nothing decodes to now.
 int gop_read_begin(gop_read *r, const gop_buf *gop, const gop_buf *tail, bool tail_live, bool tail_trimmed);
@@ -32,6 +40,14 @@ int gop_read_begin(gop_read *r, const gop_buf *gop, const gop_buf *tail, bool ta
 // An AU longer than cap is not read: NULL with blocked set (a later call with more room reads it).
 const uint8_t *gop_read_next(gop_read *r, const gop_buf *gop, const gop_buf *tail, bool tail_live, size_t cap,
                              size_t *len);
+
+// As gop_read_next, but names the AU instead of pointing into the arena.
+bool gop_read_next_au(gop_read *r, const gop_buf *gop, const gop_buf *tail, bool tail_live, size_t cap,
+                      gop_read_au *au);
+// Copies n bytes of au from byte off into dst. False when the AU is no longer stored (a new GOP, squeezed out of the
+// GOP, dropped from the tail): its arena may have moved since gop_read_next_au, so it is found again by id.
+bool gop_read_copy(const gop_buf *gop, const gop_buf *tail, const gop_read_au *au, size_t off, uint8_t *dst,
+                   size_t n);
 
 // The live feed: past the end gop_read_next reached, takes in what came since (GOP_FOLLOW_MORE). A new IDR restarts r
 // on the new GOP (GOP_FOLLOW_RESTART: send SPS/PPS again); a GOP that filled goes on in its tail; frames that went

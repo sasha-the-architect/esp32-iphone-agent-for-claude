@@ -78,7 +78,7 @@ the ESP32 core; the TLS buffers live in PSRAM (fleet_link.cpp, `fleetCalloc`).
 
 | When | Request | Body / response |
 |---|---|---|
-| every 15 s (5 s while a command runs), and right after a change | `POST /api/v1/esp32/heartbeat` | `{"status":"online","display_name","model","fw","build","fleet_link":"6","transport":"wifi","ip","fleet":{...}}` (`build`: the first 8 hex digits of the running image's ELF SHA-256, all ESP-IDF keeps in RAM; the dashboard matches them against the image); response `{"cancel":true}` stops the running command |
+| every 15 s (5 s while a command runs), and right after a change | `POST /api/v1/esp32/heartbeat` | `{"status":"online","display_name","model","fw","build","fleet_link":"7","transport":"wifi","ip","fleet":{...}}` (`build`: the first 8 hex digits of the running image's ELF SHA-256, all ESP-IDF keeps in RAM; the dashboard matches them against the image); response `{"cancel":true}` stops the running command |
 | every 3 s while ready | `GET /api/v1/esp32/fleet/commands?limit=1` | `{"commands":[{"id","command_type","payload",...}]}`; the server marks the command claimed |
 | every 3 s while not ready (no app) | `…&types=board,snap,ota` | the console, the screen and updates still work without the app |
 | every 3 s while an intent runs | `…&types=snap` | the screen, to watch the run |
@@ -145,7 +145,12 @@ split into batches of at most 320 KB, the first marked `X-Live-Start: 1`; a new 
 to send it posts an empty batch with `X-Live-Why` every 2 s. Each answer's `live` keeps it on for 10 s; `restart`
 starts the stream over (the server lost it). The reader follows the stored video by AU id
 (`src/video/gop_read.c`, `gop_read_follow`, host tested): new AUs, a new GOP, the tail past a full GOP; AUs dropped
-before they were read end the stream until the next IDR. The batch buffer (PSRAM) exists only while the feed is on.
+before they were read end the stream until the next IDR. No batch buffer: a batch is planned (which AUs, so its
+length is known) and read out of the stored video a piece at a time as HTTPClient sends it
+(`src/video/live_batch.c`, host tested; snap reads the same way). PSRAM is short while mirroring, and AirPlay closes
+the mirroring when it cannot get room for a packet (`mirror: out of PSRAM`): fleet link v6's 320 KB batch buffer did
+exactly that on the first hardware test (2026-12-09). `fleet` shows `live: on (PSRAM free …)`, `live: <reason>` and
+`live failed: …` in its last note.
 
 The dashboard relays the batches as they are (in memory, `app/live.py`) and the page decodes them with WebCodecs.
 

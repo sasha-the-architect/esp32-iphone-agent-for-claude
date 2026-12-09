@@ -201,7 +201,46 @@ static void test_follow(void) {
   CHECK(gop_read_follow(&r, &gop, &tail, true, true) == GOP_FOLLOW_LOST);
 }
 
+static void test_copy_by_id(void) {
+  gop_read r;
+  gop_read_au a, b;
+  uint8_t piece[64];
+  fresh(400, 100);
+  push(0x65, 'I', 50);
+  for (char t = 'a'; t <= 'c'; t++) push(0x01, t, 30);  // unreferenced: a squeeze can drop them
+  CHECK(gop_read_begin(&r, &gop, &tail, false, false) == GOP_READ_OK);
+  CHECK(gop_read_next_au(&r, &gop, &tail, false, 4096, &a) && a.idr && a.len == 55 && !a.tail);
+  CHECK(gop_read_next_au(&r, &gop, &tail, false, 4096, &b) && !b.idr && b.len == 35);
+  // in pieces: the start code and NAL header, then the payload
+  CHECK(gop_read_copy(&gop, &tail, &a, 0, piece, 5) && piece[3] == 1 && piece[4] == 0x65);
+  CHECK(gop_read_copy(&gop, &tail, &a, 5, piece, 50) && piece[0] == 'I' && piece[49] == 'I');
+  CHECK(!gop_read_copy(&gop, &tail, &a, 40, piece, 20));  // past its end
+  // a squeeze moves the arena: 'a' is gone, the IDR is found again where it went
+  for (char t = 'd'; t <= 'm'; t++) push(0x01, t, 30);
+  CHECK(gop.squeezes > 0);
+  CHECK(!gop_read_copy(&gop, &tail, &b, 0, piece, 5));
+  CHECK(gop_read_copy(&gop, &tail, &a, 5, piece, 1) && piece[0] == 'I');
+  // a new GOP: ids start over, so nothing of the old one is copied, even with the same id
+  push(0x65, 'J', 50);
+  CHECK(!gop_read_copy(&gop, &tail, &a, 5, piece, 1));
+
+  // the tail: an AU the ring dropped is gone
+  fresh(200, 60);
+  push(0x65, 'I', 100);
+  push(0x41, 'a', 40);
+  push(0x41, 'b', 60);  // freezes
+  ring('b', 20);
+  CHECK(gop_read_begin(&r, &gop, &tail, true, false) == GOP_READ_OK);
+  CHECK(gop_read_next_au(&r, &gop, &tail, true, 4096, &a) && gop_read_next_au(&r, &gop, &tail, true, 4096, &a));
+  CHECK(gop_read_next_au(&r, &gop, &tail, true, 4096, &b) && b.tail && b.len == 25);
+  CHECK(gop_read_copy(&gop, &tail, &b, 5, piece, 20) && piece[0] == 'b');
+  ring('c', 20);
+  ring('d', 20);  // 60-byte ring: drops 'b'
+  CHECK(!gop_read_copy(&gop, &tail, &b, 5, piece, 20));
+}
+
 int main(void) {
+  test_copy_by_id();
   test_follow();
   test_nothing_yet();
   test_gop_up_to_now();

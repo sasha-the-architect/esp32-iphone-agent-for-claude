@@ -11,6 +11,7 @@ test: test_main.c $(SRC)/bplist/bplist.c $(SRC)/video/gop.c $(SRC)/airplay/keyst
 	./test
 	$(MAKE) fleet
 	$(MAKE) gopread
+	$(MAKE) livebatch
 
 # The fleet link's state machine (src/fleet): needs cJSON (apt libcjson-dev, brew cjson); ESP-IDF has its own.
 CJSON := $(firstword $(wildcard $(BREW)/opt/cjson) /usr)
@@ -23,10 +24,15 @@ gopread: test_gop_read.c $(SRC)/video/gop_read.c $(SRC)/video/gop.c
 	$(CC) $(CFLAGS) -o test_gop_read $^
 	./test_gop_read
 
-clean:
-	rm -f test test_fleet test_gop_read
+# The live feed's batches (src/video/live_batch.c)
+livebatch: test_live_batch.c $(SRC)/video/live_batch.c $(SRC)/video/gop_read.c $(SRC)/video/gop.c
+	$(CC) $(CFLAGS) -o test_live_batch $^
+	./test_live_batch
 
-.PHONY: clean fleet gopread
+clean:
+	rm -f test test_fleet test_gop_read test_live_batch
+
+.PHONY: clean fleet gopread livebatch
 
 .PHONY: check-hid
 check-hid:

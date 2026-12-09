@@ -3,6 +3,7 @@
 #pragma once
 #include <Arduino.h>
 #include "src/video/gop_read.h"
+#include "src/video/live_batch.h"
 
 bool video_begin();
 void video_on_config(const uint8_t *sps_pps, size_t len);  // AirPlay callbacks (mirror task)
@@ -25,29 +26,29 @@ String video_debug();              // `vdbg`: the tail and the app stream's stat
 
 // The fleet link's `snap` (fleet_link.cpp, docs/fleet-server.md): the stored video as one Annex-B H.264 stream that
 // decodes to the screen now (src/video/gop_read.h), read a piece at a time while it uploads; the AirPlay task goes
-// on adding AUs meanwhile.
+// on adding AUs meanwhile. No AU-sized buffer: each piece is copied from the stored video under its lock (AirPlay
+// closes the mirroring when it cannot get PSRAM for a packet).
 struct VideoUpload {
   gop_read r;
+  uint8_t cfg[GOP_CFG_MAX];
+  size_t cfgLen, cfgPos;
+  gop_read_au au;  // the AU being sent, and how much of it went
+  bool haveAu;
+  size_t auPos;
   size_t size;  // the stream's length when it began; read() pads with zeros (H.264 trailing_zero_8bits)
   size_t done;  // bytes read() gave so far
-  uint8_t *buf;  // one AU (PSRAM), the largest in the stream
-  size_t bufCap, bufLen, bufPos;
 };
 bool video_upload_begin(VideoUpload &u, String &err);  // false: no picture to send (err says why)
 size_t video_upload_read(VideoUpload &u, uint8_t *dst, size_t n);
 void video_upload_end(VideoUpload &u);
 
-// The fleet link's live feed (fleet_link.cpp): every AU since the last batch, as frames
-//   [u32 LE length][u8 flags][u32 LE timestamp][data]   flags: LIVE_CONFIG (SPS/PPS), LIVE_IDR
-// The first batch, and the first after a new IDR, start with the config and the whole GOP (catch-up).
-enum { LIVE_CONFIG = 1, LIVE_IDR = 2, LIVE_HDR = 9 };
-struct VideoLive {
-  gop_read r;
-  bool begun;   // r is on a GOP; false: the next fill starts over (config, then the GOP since its IDR)
-  bool start;   // the last fill began a new stream (the server drops what came before it)
-};
-// Fills dst with up to cap bytes; 0 with why set when there is no stream to send (no mirroring, frames lost).
-size_t video_live_fill(VideoLive &l, uint8_t *dst, size_t cap, String &why);
+// The fleet link's live feed (fleet_link.cpp): batches of frames, planned then read out a piece at a time
+// (src/video/live_batch.h).
+typedef live_batch VideoLive;
+// Plans the next batch of at most cap bytes: its length, 0 when there is nothing new (why set when there is no
+// stream at all: no mirroring, frames lost).
+size_t video_live_plan(VideoLive &l, size_t cap, String &why);
+size_t video_live_read(VideoLive &l, uint8_t *dst, size_t n);  // the planned batch's bytes, in order
 
 // Running totals for the periodic `diag` lines (diag.cpp): it logs the change over each window.
 struct VideoDiag {

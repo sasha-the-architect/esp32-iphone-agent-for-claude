@@ -543,12 +543,9 @@ bool video_upload_begin(VideoUpload &u, String &err) {
   if (!lock) { err = "no video"; return false; }
   xSemaphoreTake(lock, portMAX_DELAY);
   int got = gop_read_begin(&u.r, &gop, &tail, tailLive, tailTrimmed);
-  if (got == GOP_READ_OK && u.r.largest <= SCRATCH_CAP)
-    u.buf = (uint8_t *)heap_caps_malloc(u.r.largest, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (u.buf) {
-    u.bufCap = u.r.largest;
-    memcpy(u.buf, gop.cfg, gop.cfg_len);  // the stream starts with SPS/PPS
-    u.bufLen = gop.cfg_len;
+  if (got == GOP_READ_OK) {
+    memcpy(u.cfg, gop.cfg, gop.cfg_len);  // the stream starts with SPS/PPS
+    u.cfgLen = gop.cfg_len;
     u.size = u.r.size;
   }
   xSemaphoreGive(lock);
@@ -561,38 +558,41 @@ bool video_upload_begin(VideoUpload &u, String &err) {
     err = "the stored video is frozen and lost frames since (restart Screen Mirroring on the iPhone)";
     return false;
   }
-  if (!u.buf) {
-    err = "no memory for a " + String((unsigned)(u.r.largest / 1024)) + " KB frame";
-    return false;
-  }
   return true;
 }
 
-static bool uploadNext(VideoUpload &u) {
+// n bytes of au from off, under the video lock; false (dst zeroed) when the AU is no longer stored.
+static bool copyStored(const gop_read_au &au, size_t off, uint8_t *dst, size_t n) {
   xSemaphoreTake(lock, portMAX_DELAY);
-  size_t len = 0;
-  const uint8_t *au = gop_read_next(&u.r, &gop, &tail, tailLive, u.bufCap, &len);
-  if (au) memcpy(u.buf, au, len);  // before the lock goes: the AirPlay task moves the arenas
+  bool ok = gop_read_copy(&gop, &tail, &au, off, dst, n);
   xSemaphoreGive(lock);
-  if (!au) return false;
-  u.bufLen = len;
-  u.bufPos = 0;
-  return true;
+  if (!ok) memset(dst, 0, n);
+  return ok;
 }
 
 size_t video_upload_read(VideoUpload &u, uint8_t *dst, size_t n) {
   if (n > u.size - u.done) n = u.size - u.done;
   size_t out = 0;
-  bool more = true;
-  while (out < n && more) {
-    if (u.bufPos < u.bufLen) {
-      size_t k = min(n - out, u.bufLen - u.bufPos);
-      memcpy(dst + out, u.buf + u.bufPos, k);
-      u.bufPos += k;
+  while (out < n) {
+    if (u.cfgPos < u.cfgLen) {
+      size_t k = min(n - out, u.cfgLen - u.cfgPos);
+      memcpy(dst + out, u.cfg + u.cfgPos, k);
+      u.cfgPos += k;
       out += k;
-    } else {
-      more = uploadNext(u);
+      continue;
     }
+    if (!u.haveAu) {
+      xSemaphoreTake(lock, portMAX_DELAY);
+      u.haveAu = gop_read_next_au(&u.r, &gop, &tail, tailLive, SIZE_MAX, &u.au);
+      xSemaphoreGive(lock);
+      u.auPos = 0;
+      if (!u.haveAu) break;
+    }
+    size_t k = min(n - out, (size_t)u.au.len - u.auPos);
+    if (!copyStored(u.au, u.auPos, dst + out, k)) u.r.partial = true;  // squeezed out meanwhile: zeros instead
+    u.auPos += k;
+    out += k;
+    if (u.auPos == u.au.len) u.haveAu = false;
   }
   if (out < n) {  // the stream is shorter than when it began (squeezed AUs, or partial): zeros the decoder skips
     memset(dst + out, 0, n - out);
@@ -602,55 +602,26 @@ size_t video_upload_read(VideoUpload &u, uint8_t *dst, size_t n) {
   return out;
 }
 
-void video_upload_end(VideoUpload &u) {
-  if (u.buf) heap_caps_free(u.buf);
-  u.buf = nullptr;
-}
+void video_upload_end(VideoUpload &) {}
 
 // ---- the fleet link's live feed (video_link.h) ----
 
-static size_t liveFrame(uint8_t *dst, const uint8_t *p, size_t n, uint8_t flags, uint32_t ts) {
-  uint32_t len = n;
-  memcpy(dst, &len, 4);  // little-endian, as the ESP32 is
-  dst[4] = flags;
-  memcpy(dst + 5, &ts, 4);
-  memcpy(dst + LIVE_HDR, p, n);
-  return LIVE_HDR + n;
-}
-
-size_t video_live_fill(VideoLive &l, uint8_t *dst, size_t cap, String &why) {
-  l.start = false;
+size_t video_live_plan(VideoLive &l, size_t cap, String &why) {
   if (!lock) { why = "no video"; return 0; }
-  size_t o = 0;
-  int state = GOP_READ_OK;
+  int state;
   xSemaphoreTake(lock, portMAX_DELAY);
-  bool config = false;
-  if (!l.begun) {
-    state = gop_read_begin(&l.r, &gop, &tail, tailLive, tailTrimmed);
-    config = l.begun = state == GOP_READ_OK;
-  } else {
-    int f = gop_read_follow(&l.r, &gop, &tail, tailLive, tailTrimmed);
-    if (f == GOP_FOLLOW_RESTART) config = true;
-    if (f == GOP_FOLLOW_LOST) { l.begun = false; state = GOP_READ_FROZEN; }
-  }
-  if (config && gop.cfg_len + LIVE_HDR <= cap) {
-    o += liveFrame(dst, gop.cfg, gop.cfg_len, LIVE_CONFIG, gop.cfg_ts);
-    l.start = true;
-  }
-  if (l.begun) {
-    size_t len;
-    const uint8_t *au;
-    while (cap - o > LIVE_HDR && (au = gop_read_next(&l.r, &gop, &tail, tailLive, cap - o - LIVE_HDR, &len)))
-      o += liveFrame(dst + o, au, len, l.r.last_idr ? LIVE_IDR : 0, l.r.last_ts);
-    // one AU bigger than a whole batch never goes: the stream waits for the next IDR
-    if (l.r.blocked && o == 0) { l.begun = false; state = GOP_READ_FROZEN; }
-    if (l.r.partial) l.begun = false;  // the next fill starts over
-  }
+  size_t size = live_plan(&l, &gop, &tail, tailLive, tailTrimmed, cap, &state);
   xSemaphoreGive(lock);
-  if (!o && state == GOP_READ_NONE)
+  if (!size && state == LIVE_NONE)
     why = airplay_state() == AIRPLAY_STREAMING ? "waiting for a keyframe from the iPhone"
                                                : "no video: start Screen Mirroring on the iPhone to the board";
-  else if (!o && state == GOP_READ_FROZEN)
+  else if (!size && state == LIVE_LOST)
     why = "the stored video lost frames; it goes on at the iPhone's next keyframe (or restart Screen Mirroring)";
-  return o;
+  return size;
 }
+
+static bool liveCopy(void *, const gop_read_au *au, size_t off, uint8_t *dst, size_t n) {
+  return copyStored(*au, off, dst, n);
+}
+
+size_t video_live_read(VideoLive &l, uint8_t *dst, size_t n) { return live_read(&l, dst, n, liveCopy, nullptr); }
