@@ -117,6 +117,14 @@ void fleet_answer_line(fleet *f, const char *arg, bool more) {
   size_t have = more ? strlen(f->answer) : 0;
   if (!more) f->answer[0] = 0;
   if (have < sizeof f->answer - 1) snprintf(f->answer + have, sizeof f->answer - have, "%s", arg);
+  // A cut answer ends on a whole UTF-8 character, never half of one.
+  size_t n = strlen(f->answer), i = n;
+  while (i > 0 && ((unsigned char)f->answer[i - 1] & 0xC0) == 0x80) i--;
+  if (i > 0) {
+    unsigned char b = (unsigned char)f->answer[i - 1];
+    size_t want = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
+    if (n - (i - 1) < want) f->answer[i - 1] = 0;
+  }
 }
 
 // ---- state ----

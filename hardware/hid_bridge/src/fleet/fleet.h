@@ -17,7 +17,7 @@ enum {
   FLEET_ID_MAX = 48,        // a command id (the dashboard's UUIDs are 36)
   FLEET_ITEMS = 8,          // intents in one series
   FLEET_ERR_MAX = 160,
-  FLEET_ANSWER_MAX = 400,   // the app's answer to a finished task (`answer` lines), kept for the result
+  FLEET_ANSWER_MAX = 600,   // the app's answer to a finished task (`answer` lines; the app caps it at 600 bytes)
   FLEET_LINES = 20,         // board command lines in one `board` command (the dashboard's console)
   FLEET_LINE_MAX = 200,     // one line, as the board's own command lines (BLE writes are about this size)
   FLEET_REPLY_MAX = 600,    // one reply kept for the result (`logs` pages are longer: the rest is cut)

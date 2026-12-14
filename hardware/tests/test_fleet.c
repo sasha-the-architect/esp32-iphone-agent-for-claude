@@ -91,6 +91,14 @@ static void test_run_one(void) {
   fleet_tick(&f, 43000 + FLEET_ANSWER_MS, line, sizeof line);
   CHECK(fleet_take_report(&f, 46000, st, sizeof st, res, sizeof res) && !strcmp(st, "success"));
   CHECK(strstr(res, "\"seconds\":42") && strstr(res, "\"answer\":\"Posted the \\\"draft\\\" to 3 accounts\""));
+  {  // a long answer keeps 600 bytes and never ends on half a character
+    fleet g; fleet_init(&g); g.state = FLEET_ANSWER;
+    char big[700]; memset(big, 'a', 599); strcpy(big + 599, "\xc3\xa9\xc3\xa9");  // 599 + "éé"
+    fleet_answer_line(&g, big, false);
+    CHECK(strlen(g.answer) == 599 && g.answer[598] == 'a');
+    fleet_answer_line(&g, "x", false); fleet_answer_line(&g, big + 2, true);  // "x" + 597 a + "é" fills 600 exactly
+    CHECK(strlen(g.answer) == 600 && (unsigned char)g.answer[599] == 0xa9);
+  }
   CHECK(!fleet_busy(&f));
   CHECK(fleet_ready(&f, 46000, NULL));
 }
