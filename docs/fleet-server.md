@@ -33,10 +33,12 @@ Code: `hardware/hid_bridge/src/fleet/fleet.c` (the state machine, pure C, host t
 
 ## Limits
 
-- **AirPlay audio is off in this fork's builds** (`flash.sh` defaults to `--no-audio`; `--audio` turns it back on).
-  With it on, iOS sends the phone's sound to the board, TikTok then shows its "AirPlay · Tap for more devices"
-  casting bar and plays videos one after another, which derails intents (2026-12-14). Mirroring is unaffected;
-  sound stays on the phone. Upstream features that listen through the board (call captions) need it.
+- **AirPlay audio stays on** (`flash.sh` default; `--no-audio` exists but is not for fleet boards). With audio on, iOS
+  sends the phone's sound to the board and TikTok shows its "AirPlay · Tap for more devices" casting bar and plays
+  videos one after another, which derails intents. A `--no-audio` build looked like the fix, but an iPhone 15 Pro
+  (iOS 26) set up mirroring to it, sent the codec settings and then no frame, and closed it after a minute
+  (2026-12-14): mirroring needs the audio-capable receiver. The TikTok side is to be handled on the phone (send the
+  sound back to the iPhone's speaker).
 
 - **Only the app's 5 newest saved intents can be run**, by name. Keep the ones the dashboard runs among the newest
   (re-save or duplicate an intent to bring it to the top); two picks with the same 24-byte name are refused.

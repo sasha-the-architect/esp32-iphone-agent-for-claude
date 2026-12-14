@@ -8,10 +8,10 @@
 #   --name NAME   the board's name in Screen Mirroring and Bluetooth (one word; default ESP32 Agent). The board keeps
 #                 it in NVS, so a later image built without a name (an OTA update, a rollback) shows it too;
 #                 flashing over the wire without --name goes back to the default
-#   --no-audio    mirroring only: do not advertise AirPlay audio (keeps audio on the iPhone speaker). The default in
-#                 this fork (fleet boards): with AirPlay audio, TikTok shows its casting bar and plays videos one
-#                 after another, which derails intents (docs/fleet-server.md)
-#   --audio       advertise AirPlay audio as upstream does
+#   --no-audio    mirroring only: do not advertise AirPlay audio (keeps audio on the iPhone speaker). NOT for fleet
+#                 boards: an iPhone 15 Pro (iOS 26) set up mirroring to such a board but never sent a frame and
+#                 closed it after a minute (2026-12-14, docs/fleet-server.md)
+#   --audio       advertise AirPlay audio, as upstream does (the default)
 #   --ap-tune     A/B build: hotspot on a 20 MHz channel with 300 TU beacons (more airtime for BLE)
 #   --crash-test  an image that aborts at boot (9.9.9), to check the rollback after an OTA update: build only, and
 #                 only for builds that take OTA updates (the default, --usb-only, --stopwatch); harness/fw.sh --crash-test
@@ -35,7 +35,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 FQBN="esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=8M,PSRAM=opi,PartitionScheme=default_8MB"
 ports() { for p in /dev/cu.usbmodem* /dev/ttyACM*; do [[ -e $p ]] && echo "$p"; done; return 0; }
-AUDIO=0 PORT="" DEFS="" TAG_NEXT=0 NAMED=0 BUILD_ONLY=0 OUTPUT=build NOTE4=0 STOPWATCH=0 BLE_HID=0 DUAL=0 USB_ONLY=0 ABS=0 CRASH=0 NAME_NEXT=0
+AUDIO=1 PORT="" DEFS="" TAG_NEXT=0 NAMED=0 BUILD_ONLY=0 OUTPUT=build NOTE4=0 STOPWATCH=0 BLE_HID=0 DUAL=0 USB_ONLY=0 ABS=0 CRASH=0 NAME_NEXT=0
 DEPRECATED=""
 for a in "$@"; do
   if (( TAG_NEXT )); then
