@@ -33,6 +33,11 @@ Code: `hardware/hid_bridge/src/fleet/fleet.c` (the state machine, pure C, host t
 
 ## Limits
 
+- **AirPlay audio is off in this fork's builds** (`flash.sh` defaults to `--no-audio`; `--audio` turns it back on).
+  With it on, iOS sends the phone's sound to the board, TikTok then shows its "AirPlay · Tap for more devices"
+  casting bar and plays videos one after another, which derails intents (2026-12-14). Mirroring is unaffected;
+  sound stays on the phone. Upstream features that listen through the board (call captions) need it.
+
 - **Only the app's 5 newest saved intents can be run**, by name. Keep the ones the dashboard runs among the newest
   (re-save or duplicate an intent to bring it to the top); two picks with the same 24-byte name are refused.
 - **Bluetooth input mode only.** In USB input mode a board that names itself gets no `hid` field in its status and
@@ -62,6 +67,10 @@ Code: `hardware/hid_bridge/src/fleet/fleet.c` (the state machine, pure C, host t
    1 fleet {"url":"https://dashboard.example.com","key":"<the key from step 3>"}
    ```
 
+   An optional `"name"` (1-16 letters, digits and spaces, e.g. `"Fleet 02"`) is what the board shows in the iPhone's
+   Bluetooth and Screen Mirroring lists; it is kept across firmware updates and the board restarts to take it. The
+   dashboard's **Add a board** makes the whole line (and the device key) and the setup kit sends it.
+
    `1 fleet` shows the settings (the key only as `set`), whether the link is on and what it did last;
    `1 fleet off` forgets them. The same command works from the app's link or a paired `esp32agent` computer.
 5. On the iPhone: **AssistiveTouch on** (the pointer) and **Full Keyboard Access off** (Settings › Accessibility ›
@@ -78,7 +87,7 @@ the ESP32 core; the TLS buffers live in PSRAM (fleet_link.cpp, `fleetCalloc`).
 
 | When | Request | Body / response |
 |---|---|---|
-| every 15 s (5 s while a command runs), and right after a change | `POST /api/v1/esp32/heartbeat` | `{"status":"online","display_name","model","fw","build","fleet_link":"8","transport":"wifi","ip","mirror","vage","up","fleet":{...}}` (`mirror`: Screen Mirroring `off`, `connected` or `on`; `vage`: ms since the last frame; `up`: s since boot; `build`: the first 8 hex digits of the running image's ELF SHA-256, all ESP-IDF keeps in RAM; the dashboard matches them against the image); response `{"cancel":true}` stops the running command |
+| every 15 s (5 s while a command runs), and right after a change | `POST /api/v1/esp32/heartbeat` | `{"status":"online","display_name","model","fw","build","fleet_link":"9","transport":"wifi","ip","mirror","vage","up","fleet":{...}}` (`mirror`: Screen Mirroring `off`, `connected` or `on`; `vage`: ms since the last frame; `up`: s since boot; `build`: the first 8 hex digits of the running image's ELF SHA-256, all ESP-IDF keeps in RAM; the dashboard matches them against the image); response `{"cancel":true}` stops the running command |
 | every 3 s while ready | `GET /api/v1/esp32/fleet/commands?limit=1` | `{"commands":[{"id","command_type","payload",...}]}`; the server marks the command claimed |
 | every 3 s while not ready (no app) | `…&types=board,snap,ota` | the console, the screen and updates still work without the app |
 | every 3 s while an intent runs | `…&types=snap` | the screen, to watch the run |

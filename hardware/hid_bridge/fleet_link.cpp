@@ -27,7 +27,7 @@
 #include <esp_ota_ops.h>
 #include "src/fleet/fleet.h"
 
-#define FLEET_LINK_VERSION "8"
+#define FLEET_LINK_VERSION "9"
 // hid_bridge.ino: the board's own command handler (the app's, the CLI's and USB serial's lines) and its status.
 String board(const String &line, const String &id, char who);
 String statusJson(bool full, char who);
@@ -48,6 +48,7 @@ static TaskHandle_t task;
 static String cfgUrl, cfgKey;      // NVS "fleet"; changed by `fleet` in loop(), read by the task under mu
 static String boardName;
 static volatile bool beatSoon;
+static uint32_t restartAt;  // `fleet {... "name"}`: restart once the reply is out, to advertise the new name
 static volatile bool reached;  // a heartbeat got through since boot (fleet_reached)
 static char build[17];         // the running image's ELF SHA-256 (heartbeat "build"): 8 hex digits, all ESP-IDF keeps
 static char lastNote[200] = "not started";  // what the link did last, for `fleet` (no secrets)
@@ -624,6 +625,7 @@ void fleet_begin(const String &name) {
 }
 
 void fleet_poll(bool app, bool hid) {
+  if (restartAt && (int32_t)(millis() - restartAt) >= 0) ESP.restart();  // a new name (fleet_command)
   if (!core) return;
   char line[32];
   bool say;
@@ -696,8 +698,18 @@ String fleet_command(const String &arg) {
   cJSON *j = cJSON_Parse(arg.c_str());
   const cJSON *u = j ? cJSON_GetObjectItemCaseSensitive(j, "url") : nullptr;
   const cJSON *k = j ? cJSON_GetObjectItemCaseSensitive(j, "key") : nullptr;
+  const cJSON *nm = j ? cJSON_GetObjectItemCaseSensitive(j, "name") : nullptr;
   String url = cJSON_IsString(u) ? u->valuestring : "", key = cJSON_IsString(k) ? k->valuestring : "";
+  String name = cJSON_IsString(nm) ? nm->valuestring : "";
   cJSON_Delete(j);
+  name.trim();
+  // The board's name (AirPlay and Bluetooth), so boards side by side tell apart in the iPhone's lists. Kept where
+  // `flash.sh --name` keeps it (NVS "board"/"name", hid_bridge.ino boardName), so OTA updates keep it too.
+  if (name.length()) {
+    bool okName = name.length() <= 16;
+    for (size_t i = 0; okName && i < name.length(); i++) okName = isalnum((unsigned char)name[i]) || name[i] == ' ';
+    if (!okName) return "err name: 1-16 letters, digits and spaces";
+  }
   while (url.endsWith("/")) url.remove(url.length() - 1);
   if ((!url.startsWith("https://") && !url.startsWith("http://")) || url.length() > 180 || key.length() < 8 ||
       key.length() > 128)
@@ -713,7 +725,22 @@ String fleet_command(const String &arg) {
   }
   beatSoon = true;
   board_log("fleet: server set to %s", url.c_str());
-  return url.startsWith("http://") ? "ok (plain http: the device key travels unencrypted; use https)" : "ok";
+  String reply = url.startsWith("http://") ? "ok (plain http: the device key travels unencrypted; use https)" : "ok";
+  if (name.length()) {
+    Preferences b;
+    bool same = false;
+    if (b.begin("board", false)) {
+      same = b.isKey("name") && b.getString("name") == name;
+      if (!same) b.putString("name", name);
+      b.end();
+    }
+    if (!same) {
+      board_log("fleet: name set to %s, restarting", name.c_str());
+      restartAt = (millis() + 800) | 1;
+      reply += ", name " + name + ": restarting";
+    }
+  }
+  return reply;
 }
 
 #else  // other images: no fleet link

@@ -8,7 +8,10 @@
 #   --name NAME   the board's name in Screen Mirroring and Bluetooth (one word; default ESP32 Agent). The board keeps
 #                 it in NVS, so a later image built without a name (an OTA update, a rollback) shows it too;
 #                 flashing over the wire without --name goes back to the default
-#   --no-audio    mirroring only: do not advertise AirPlay audio (keeps audio on the iPhone speaker)
+#   --no-audio    mirroring only: do not advertise AirPlay audio (keeps audio on the iPhone speaker). The default in
+#                 this fork (fleet boards): with AirPlay audio, TikTok shows its casting bar and plays videos one
+#                 after another, which derails intents (docs/fleet-server.md)
+#   --audio       advertise AirPlay audio as upstream does
 #   --ap-tune     A/B build: hotspot on a 20 MHz channel with 300 TU beacons (more airtime for BLE)
 #   --crash-test  an image that aborts at boot (9.9.9), to check the rollback after an OTA update: build only, and
 #                 only for builds that take OTA updates (the default, --usb-only, --stopwatch); harness/fw.sh --crash-test
@@ -32,7 +35,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 FQBN="esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=cdc,FlashSize=8M,PSRAM=opi,PartitionScheme=default_8MB"
 ports() { for p in /dev/cu.usbmodem* /dev/ttyACM*; do [[ -e $p ]] && echo "$p"; done; return 0; }
-PORT="" DEFS="" TAG_NEXT=0 NAMED=0 BUILD_ONLY=0 OUTPUT=build NOTE4=0 STOPWATCH=0 BLE_HID=0 DUAL=0 USB_ONLY=0 ABS=0 CRASH=0 NAME_NEXT=0
+AUDIO=0 PORT="" DEFS="" TAG_NEXT=0 NAMED=0 BUILD_ONLY=0 OUTPUT=build NOTE4=0 STOPWATCH=0 BLE_HID=0 DUAL=0 USB_ONLY=0 ABS=0 CRASH=0 NAME_NEXT=0
 DEPRECATED=""
 for a in "$@"; do
   if (( TAG_NEXT )); then
@@ -57,7 +60,8 @@ for a in "$@"; do
     --build-only) BUILD_ONLY=1 ;;
     --ap-tune) DEFS+=" -DAP_TUNE=1" ;;
     --abs) ABS=1; USB_ONLY=1; DEPRECATED+=" --abs" ;;
-    --no-audio) DEFS+=" -DNO_AIRPLAY_AUDIO=1" ;;
+    --no-audio) AUDIO=0 ;;
+    --audio) AUDIO=1 ;;
     --crash-test) CRASH=1; DEFS+=" -DOTA_CRASH_TEST=1" ;;  # build only, then push it with ota_push.py
     --small-gop) DEFS+=" -DGOP_CAP_KB=256" ;;  # test build: the GOP fills (freezes) within minutes
     --*) echo "Unknown build option: $a" >&2; exit 1 ;;
@@ -121,6 +125,7 @@ fi
 if (( !NAMED && !BUILD_ONLY )); then DEFS+=" -DBOARD_NAME_RESET=1"; fi
 [[ $PWD != *" "* ]] || { echo "the -include path below cannot contain spaces: $PWD"; exit 1; }
 DEFS+=" -include $PWD/hid_bridge/nimble_cfg.h"
+if (( !AUDIO )); then DEFS+=" -DNO_AIRPLAY_AUDIO=1"; fi
 FLAGS=(--build-property "compiler.cpp.extra_flags=$DEFS" --build-property "compiler.c.extra_flags=$DEFS")
 FLAGS+=(--build-property "compiler.c.elf.extra_flags=-Wl,--wrap=tinyusb_init")  # USB VID/PID and names: usb_id.cpp
 
