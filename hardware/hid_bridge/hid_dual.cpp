@@ -26,10 +26,13 @@
 // Bluetooth input mode, read before app_main() like absAtBoot: then no USB HID interface is built at all, so a
 // computer the board is plugged into for power (and the web Playground's USB link) sees a serial port only, never
 // a keyboard and mouse (macOS asked to identify the keyboard; 2026-12-01 plan, Brain #1431 follow-up).
+// A board that never chose (a fresh flash) starts with Bluetooth input: fleet boards drive their iPhones over
+// Bluetooth only, and USB is just for flashing. In USB input mode the board's mouse is the computer's it is plugged
+// into (a Mac while it is set up), so the app's pointer calibration moved that computer's pointer.
 static bool bleAtBoot() {
   nvs_handle_t h;
-  uint8_t ble = 0;
-  if (nvs_flash_init() != ESP_OK || nvs_open("hid", NVS_READONLY, &h) != ESP_OK) return false;
+  uint8_t ble = 1;  // kept when the key is missing
+  if (nvs_flash_init() != ESP_OK || nvs_open("hid", NVS_READONLY, &h) != ESP_OK) return true;
   nvs_get_u8(h, "ble", &ble);
   nvs_close(h);
   return ble == 1;

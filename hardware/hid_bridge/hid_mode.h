@@ -1,7 +1,8 @@
 #pragma once
 // Which link carries the phone's mouse and keyboard.
 //   flash.sh             both compiled in (HID_DUAL; also --dual-hid); the mode is read from NVS at boot and
-//                        changed with `hidmode usb|ble`, which saves it and restarts the board (docs/hid-mode-switch.md)
+//                        changed with `hidmode usb|ble`, which saves it and restarts the board (docs/hid-mode-switch.md);
+//                        a board that never chose runs Bluetooth (the fleet fork: USB is for flashing only)
 //   flash.sh --usb-only  USB HID, always (also --abs)
 //   flash.sh --ble-hid   BLE HID, always (also --note4, --stopwatch)
 #ifdef HID_DUAL

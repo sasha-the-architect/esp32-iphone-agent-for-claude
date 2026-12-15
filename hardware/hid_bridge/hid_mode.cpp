@@ -8,7 +8,7 @@ static bool bleMode, changed;
 void hid_mode_load() {
   Preferences p;
   p.begin("hid", false);
-  bleMode = p.getBool("ble", false);  // a board that never chose: USB, as the standard firmware
+  bleMode = p.getBool("ble", true);  // a board that never chose: Bluetooth (fleet boards; hid_dual.cpp bleAtBoot)
   changed = p.getBool("changed", false);
   if (changed) p.putBool("changed", false);
   // The pointer the mouse was built with (hid_dual.cpp, before setup). Saved as the USB choice only in USB mode: BLE

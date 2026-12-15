@@ -5,7 +5,7 @@ input (`--dual-hid` still works and builds the same; `--usb-only` is the USB HID
 PSRAM, partitions, board peripherals), not by how the mouse reaches the phone.
 
 ```bash
-hardware/flash.sh                          # flashed over USB; a board that never chose starts in USB mode, absolute pointer
+hardware/flash.sh                          # flashed over USB; a board that never chose starts in Bluetooth mode (fleet fork)
 uv run hardware/tools/hidmode.py [usb|ble] # show or switch over USB serial (board on the Mac), works in both modes
 harness/hid.sh "hidmode ble"               # the same through the Debug app over BLE
 ```
@@ -19,7 +19,8 @@ AssistiveTouch › Devices › Bluetooth Devices; for USB, plug it into the phon
 ## How it works
 
 - `hidmode` answers `ok usb` or `ok ble`. `hidmode usb|ble` saves the mode in NVS, answers `ok <mode>, restarting`
-  and restarts the board half a second later. A board that never chose runs USB. The CLI cannot send it.
+  and restarts the board half a second later. A board that never chose runs Bluetooth (the fleet fork: its boards
+  drive their iPhones over Bluetooth only and use USB just for flashing). The CLI cannot send it.
 - The mode is read once at boot and stays fixed until the next restart. The status carries `hidm` (`usb`/`ble`),
   also in the compact status sent on a small MTU (a `status` read returns that same object); `hid` appears only in
   BLE mode, which is how the app tells a wireless board.
