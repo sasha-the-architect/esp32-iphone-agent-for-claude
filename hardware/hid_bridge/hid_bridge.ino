@@ -474,6 +474,7 @@ String board(const String &line, const String &id, char who) {
     return stopwatch_voice_line(arg.c_str()) ? "ok" : "err usage: voice heard <text> | voice fail <code>";
 #endif
   if (cmd == "app" || cmd == "log") {  // debug relay: Mac -> app ("app run ...") and app -> Mac ("log ...")
+    if (cmd == "log") fleet_app_log(arg.c_str());  // and, during a fleet run, kept for a failed result (fleet_link.h)
     ble_reply(cmd + " " + arg);         // every peer sees it; each side ignores lines it doesn't handle
     if (cmd == "log") cli_usb_print("log " + arg);  // and a Mac on USB serial
     return "ok";
@@ -512,6 +513,7 @@ String board(const String &line, const String &id, char who) {
 #endif
   if (cmd == "logs") return board_log_page(arg);  // the RAM log, a page at a time (logbuf.h)
   if (cmd == "vdbg") return "ok " + video_debug();  // why a frozen screen stays frozen (video_link.cpp)
+  if (cmd == "diag") return diag_snapshot();  // the last window of the periodic `diag` lines, on one line (diag.h)
   if (cmd == "crash") return String("ok rst ") + resetReason() + ", last dump: " + lastCrash;
   if (cmd == "snap") { video_snap(id, who); return ""; }  // replies when the GOP is sent
   if (cmd == "bench") {
@@ -587,6 +589,27 @@ static const char *absField() { return absPointer() ? "\"abs\":1," : ""; }
 
 static const char *cliVia() { return cli_wifi() ? "wifi" : cli_slot() == CLI_USB_SLOT ? "usb" : "ble"; }
 
+// Free internal heap and PSRAM, as the status and the fleet heartbeat's "health" both say them.
+static unsigned heapFree() { return (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL); }
+static unsigned psramFree() { return (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM); }
+
+// The fleet heartbeat's "health" (fleet_link.cpp, docs/fleet-server.md): the status's own numbers under its names
+// (heap, psram, rst, lost, ovf, fz, fps, kbps, vage, the app link's drop and rdrop), plus what the status leaves to
+// the diag lines and `radio`: the largest free internal block, the Wi-Fi's signal and channel, the TX powers (dBm).
+// Called from the fleet task (its stack is in PSRAM): nothing here may touch flash. Returns the length it needs.
+size_t boardHealthJson(char *out, size_t n) {
+  VideoStats v = video_stats(FROM_APP);
+  int ch, rssi;
+  net_radio(&ch, &rssi);
+  return snprintf(out, n,
+                  "{\"heap\":%u,\"blk\":%u,\"psram\":%u,\"rst\":\"%s\",\"rssi\":%d,\"ch\":%d,\"lost\":%lu,\"ovf\":%lu,"
+                  "\"fz\":%d,\"fps\":%.1f,\"kbps\":%lu,\"vage\":%lu,\"drop\":%lu,\"rdrop\":%lu,\"ble_dbm\":%d,\"wifi_dbm\":%d}",
+                  heapFree(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), psramFree(), resetReason(),
+                  rssi, ch, (unsigned long)v.lost, (unsigned long)v.overflows, v.frozen, v.fps, (unsigned long)v.kbps,
+                  (unsigned long)v.age_ms, (unsigned long)ble_drops(), (unsigned long)ble_reply_drops(), radio_ble_dbm(),
+                  radio_wifi_qdbm() / 4);
+}
+
 String statusJson(bool full, char who) {
   static const char *apStates[] = {"idle", "connected", "streaming"};
   VideoStats v = video_stats(who);
@@ -596,8 +619,7 @@ String statusJson(bool full, char who) {
            "\"ap\":\"%s\",\"w\":%u,\"h\":%u,\"kbps\":%lu,\"fps\":%.1f,\"idr\":%lu,\"gop\":%lu,\"vage\":%lu,\"ovf\":%lu,\"fz\":%d,\"lost\":%lu,\"own\":%d,"
            "\"ble\":{\"mtu\":%u,\"phy\":%u,\"kbps\":%lu,\"drop\":%lu,\"rdrop\":%lu,\"n\":%d},"
            "\"udp\":{\"n\":%d,\"kbps\":%lu,\"nack\":%lu,\"drop\":%lu}}",
-           FW_VERSION, absField(), millis(), resetReason(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-           (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), usbState(), net_mode(), net_ip().c_str(), net_peers(),
+           FW_VERSION, absField(), millis(), resetReason(), heapFree(), psramFree(), usbState(), net_mode(), net_ip().c_str(), net_peers(),
            apStates[airplay_state()], cfg_width(), cfg_height(), (unsigned long)v.kbps, v.fps, (unsigned long)v.idr_ms,
            (unsigned long)v.gop_bytes, (unsigned long)v.age_ms, (unsigned long)v.overflows, v.frozen, (unsigned long)v.lost, lan_locked(), ble_mtu(), ble_phy(), (unsigned long)ble_kbps(), (unsigned long)ble_drops(),
            (unsigned long)ble_reply_drops(), ble_peers(), wv_active(), (unsigned long)wv_kbps(),

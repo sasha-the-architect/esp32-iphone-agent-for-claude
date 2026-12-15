@@ -18,6 +18,7 @@
 #include "ble_link.h"
 #include "hid_mode.h"
 #include "netcfg.h"
+#include "radio_cfg.h"
 #include "logbuf.h"
 #include "version.h"
 #include "video_link.h"
@@ -27,15 +28,19 @@
 #include <esp_ota_ops.h>
 #include "src/fleet/fleet.h"
 
-#define FLEET_LINK_VERSION "10"
+#define FLEET_LINK_VERSION "11"
 // hid_bridge.ino: the board's own command handler (the app's, the CLI's and USB serial's lines) and its status.
 String board(const String &line, const String &id, char who);
 String statusJson(bool full, char who);
+size_t boardHealthJson(char *out, size_t n);  // the heartbeat's "health", without the link's own note
 static const uint32_t POLL_MS = 3000;          // ask for a command this often while ready
 static const uint32_t BEAT_IDLE_MS = 15000;    // heartbeat while nothing runs
 static const uint32_t BEAT_BUSY_MS = 5000;     // ... and while a command runs (the server may cancel it)
 static const uint32_t RETRY_MIN_MS = 2000, RETRY_MAX_MS = 60000;  // after a network error, doubling
 static const size_t RESULT_CAP = 4096, STATE_CAP = 4096, BODY_CAP = 8192;  // all in PSRAM
+// The heartbeat's "health": the board's numbers (~260 bytes) and the link's last note as a JSON string (at most
+// 6 bytes for each of its 199). The body has room: 8 KB for the 4 KB state, this and ~300 bytes of its own.
+static const size_t HEALTH_CAP = 320 + 6 * 200;
 // The live feed: a batch of at most LIVE_CAP bytes of video, sent this often while someone watches; the server's
 // `live` keeps it on for LIVE_HOLD_MS (it says so in every poll and live answer while the device page shows the
 // feed). A batch is read out of the stored video as it is sent: no buffer for it (video_link.h).
@@ -324,6 +329,38 @@ static void dropAck() {
   acks[--ackCount].result = r;
 }
 
+// The heartbeat's body: who the board is, its health (nullptr: left out), the fleet state. Returns the length it
+// needs; BODY_CAP or more: it was cut and is not JSON.
+static size_t beatBody(char *body, const char *state, const char *health) {
+  size_t o = snprintf(body, BODY_CAP, "{\"status\":\"online\",\"display_name\":");
+  o += fleet_json_str(body + o, BODY_CAP - o, boardName.c_str());
+  // Screen Mirroring: off, connected (the iPhone picked the board, no video yet) or on; and ms since the last
+  // frame (a still screen sends a few a second). The dashboard restarts mirroring from it (device page).
+  int ap = airplay_state();
+  const char *mirror = ap == AIRPLAY_STREAMING ? "on" : ap == AIRPLAY_CONNECTED ? "connected" : "off";
+  if (o < BODY_CAP)
+    o += snprintf(body + o, BODY_CAP - o,
+                  ",\"model\":\"ESP32-S3\",\"fw\":\"%s\",\"build\":\"%s\",\"fleet_link\":\"%s\",\"transport\":\"wifi\","
+                  "\"ip\":\"%s\",\"mirror\":\"%s\",\"vage\":%lu,\"up\":%lu",
+                  FW_VERSION, build, FLEET_LINK_VERSION, net_ip().c_str(), mirror,
+                  (unsigned long)video_stats(FROM_APP).age_ms, (unsigned long)(millis() / 1000));
+  if (health && o < BODY_CAP) o += snprintf(body + o, BODY_CAP - o, ",\"health\":%s", health);
+  if (o < BODY_CAP) o += snprintf(body + o, BODY_CAP - o, ",\"fleet\":%s}", state);
+  return o;
+}
+
+// The board's health for the heartbeat: hid_bridge.ino's numbers, then what the link did last ("note"). False: it
+// did not fit (never with HEALTH_CAP) and the heartbeat goes without.
+static bool healthJson(char *out) {
+  size_t o = boardHealthJson(out, HEALTH_CAP);
+  if (!o || o >= HEALTH_CAP) return false;
+  o--;  // over the closing brace
+  o += snprintf(out + o, HEALTH_CAP - o, ",\"note\":");
+  if (o < HEALTH_CAP) o += fleet_json_str(out + o, HEALTH_CAP - o, lastNote);
+  if (o < HEALTH_CAP) o += snprintf(out + o, HEALTH_CAP - o, "}");
+  return o < HEALTH_CAP;
+}
+
 // ---- the task ----
 
 static void fleetTask(void *) {
@@ -332,6 +369,7 @@ static void fleetTask(void *) {
   char *state = (char *)heap_caps_malloc(STATE_CAP, MALLOC_CAP_SPIRAM);
   char *body = (char *)heap_caps_malloc(BODY_CAP, MALLOC_CAP_SPIRAM);
   char *result = (char *)heap_caps_malloc(RESULT_CAP, MALLOC_CAP_SPIRAM);
+  char *health = (char *)heap_caps_malloc(HEALTH_CAP, MALLOC_CAP_SPIRAM);
   for (Ack &a : acks) a.result = (char *)heap_caps_malloc(RESULT_CAP, MALLOC_CAP_SPIRAM);
   uint32_t lastBeat = 0, lastPoll = 0, retryAt = 0, retryMs = RETRY_MIN_MS;
   VideoLive *live = (VideoLive *)heap_caps_calloc(1, sizeof(VideoLive), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -412,19 +450,12 @@ static void fleetTask(void *) {
     if (!failed && (beatSoon || !lastBeat || now - lastBeat >= (busy ? BEAT_BUSY_MS : BEAT_IDLE_MS))) {
       {
         Lock l;
-        fleet_state_json(core, now, state, STATE_CAP);
+        if (fleet_state_json(core, now, state, STATE_CAP) >= STATE_CAP) snprintf(state, STATE_CAP, "{}");  // cut: not JSON
       }
-      size_t o = snprintf(body, BODY_CAP, "{\"status\":\"online\",\"display_name\":");
-      o += fleet_json_str(body + o, BODY_CAP - o, boardName.c_str());
-      // Screen Mirroring: off, connected (the iPhone picked the board, no video yet) or on; and ms since the last
-      // frame (a still screen sends a few a second). The dashboard restarts mirroring from it (device page).
-      int ap = airplay_state();
-      const char *mirror = ap == AIRPLAY_STREAMING ? "on" : ap == AIRPLAY_CONNECTED ? "connected" : "off";
-      snprintf(body + o, BODY_CAP > o ? BODY_CAP - o : 0,
-               ",\"model\":\"ESP32-S3\",\"fw\":\"%s\",\"build\":\"%s\",\"fleet_link\":\"%s\",\"transport\":\"wifi\",\"ip\":\"%s\","
-               "\"mirror\":\"%s\",\"vage\":%lu,\"up\":%lu,\"fleet\":%s}",
-               FW_VERSION, build, FLEET_LINK_VERSION, net_ip().c_str(), mirror,
-               (unsigned long)video_stats(FROM_APP).age_ms, (unsigned long)(millis() / 1000), state);
+      // A cut body is not JSON and the server would refuse it: the health goes first, then the state.
+      if (beatBody(body, state, health && healthJson(health) ? health : nullptr) >= BODY_CAP &&
+          beatBody(body, state, nullptr) >= BODY_CAP)
+        beatBody(body, "{}", nullptr);
       int code = request(*h, url, key, true, "/api/v1/esp32/heartbeat", body, resp);
       if (code >= 200 && code < 300) {
         beatSoon = false;
@@ -611,6 +642,7 @@ void fleet_begin(const String &name) {
     p.end();
   }
   esp_app_get_elf_sha256(build, sizeof build);
+  radio_ble_dbm();  // the radio settings come out of NVS on their first read: here, not in the task (its health)
 #ifdef BUILD_TAG  // flash.sh --tag N: the same firmware as a distinct image, to test an update from the dashboard
   board_log("fleet: build tag %d", BUILD_TAG);
 #endif
@@ -668,6 +700,12 @@ bool fleet_app_line(const String &cmd, const String &arg, String &reply) {
   else if (cmd == "voice") reply = "ok";  // no microphone here: nothing to show
   else return false;
   return true;
+}
+
+void fleet_app_log(const char *line) {
+  if (!fleet_active()) return;
+  Lock l;
+  fleet_log_line(core, line);
 }
 
 String fleet_command(const String &arg) {
@@ -764,4 +802,5 @@ bool fleet_active() { return false; }
 bool board_fleet_identity() { return false; }
 String fleet_command(const String &) { return "err the fleet link is in the default (USB+BLE) image only"; }
 bool fleet_app_line(const String &, const String &, String &) { return false; }
+void fleet_app_log(const char *) {}
 #endif

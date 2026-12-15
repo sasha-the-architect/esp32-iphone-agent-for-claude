@@ -5,10 +5,14 @@
 //   diag ap: au N kb N gap Nms idr Ns +N lost N conn N | wifi <ap|sta|none> ch N rssi DBM sta N
 //   diag vlink: wifi <0|1> ch N fail N rec N wmax Nms sdrop N | ble ch N fail N kb N nwait N nmax Nms drop N rdrop N | flip N
 //   diag gop: N AUs N KB ovf N fz <0|1> Ns | resync N resume N miss N tb N | fol <0|1> uf <w|r|n|c|g|t|b|->
+// (and a fifth, `diag gop+: unref N AUs N KB sq N`).
 // To USB serial and the app ("blog", into its debug log) only: four lines every 5 s would push the events out of
 // the 8 KB RAM log (`logs`). What each field means: the comments in diag.cpp.
 #pragma once
 #include <Arduino.h>
 
 void diag_tick();                  // statusTask, every second
+// `diag`: "ok " and the last 5 s window's lines on one line (" || " between them, each without its "diag "), with or
+// without mirroring; whole lines within a 600-byte reply. "err ..." before the first window.
+String diag_snapshot();
 void diag_hid_command(bool ok);    // drive(): one mouse/keyboard command ran (ping and pace not counted)

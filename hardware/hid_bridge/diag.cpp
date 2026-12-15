@@ -52,6 +52,13 @@ static Totals take() {
   return t;
 }
 
+// The last window's lines for the `diag` command (diag_snapshot), joined with " || " and without each line's "diag ":
+// whole lines within one console reply (600 bytes with its "ok "). Written by the status task, read from loop().
+static char snap[600 - 3], snapNext[sizeof snap];
+static uint32_t snapAt;
+static bool printing;  // this window goes to serial and the app (mirroring is up)
+static portMUX_TYPE snapMux = portMUX_INITIALIZER_UNLOCKED;
+
 // To serial and the app only (diag.h). Each line stays under one BLE reply at the iPhone's usual MTU (185).
 static void line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void line(const char *fmt, ...) {
@@ -60,8 +67,25 @@ static void line(const char *fmt, ...) {
   va_start(ap, fmt);
   vsnprintf(b, sizeof b, fmt, ap);
   va_end(ap);
+  const char *body = strncmp(b, "diag ", 5) ? b : b + 5;
+  size_t have = strlen(snapNext), len = strlen(body);
+  if (have + (have ? 4 : 0) + len < sizeof snapNext)
+    snprintf(snapNext + have, sizeof snapNext - have, "%s%s", have ? " || " : "", body);
+  if (!printing) return;
   cli_usb_print(b);
   relayLine(b);
+}
+
+String diag_snapshot() {
+  char b[sizeof snap + 24];
+  uint32_t at;
+  int o = snprintf(b, sizeof b, "ok ");
+  portENTER_CRITICAL(&snapMux);
+  at = snapAt;
+  memcpy(b + o, snap, sizeof snap);
+  portEXIT_CRITICAL(&snapMux);
+  if (!at) return "err no diag window yet (the first ends a few seconds after boot)";
+  return b;
 }
 
 static const char *hidState() {
@@ -77,18 +101,21 @@ void diag_tick() {
   static bool on;
   static uint32_t at;
   static Totals was;
+  static bool begun;
   uint32_t now = millis();
-  if (airplay_state() != AIRPLAY_STREAMING) {
-    on = false;
-    return;
-  }
-  if (!on) {  // mirroring (re)started: the first window starts now
-    on = true;
+  // The lines go out only while mirroring is up; the windows run all the time, for `diag` (diag_snapshot).
+  bool streaming = airplay_state() == AIRPLAY_STREAMING;
+  if (!begun || (streaming && !on)) {  // boot, or mirroring (re)started: the first window starts now
+    begun = true;
+    on = streaming;
     at = now;
     was = take();
     return;
   }
+  on = streaming;
   if (now - at < WINDOW_MS) return;
+  printing = streaming;
+  snapNext[0] = 0;
   Totals t = take();
   const VideoDiag &v = t.v, &p = was.v;
   // The mouse and keyboard: commands run and failed; on BLE HID the reports, how many waited for host buffers
@@ -128,6 +155,10 @@ void diag_tick() {
        v.following, v.lastWhy);
   // How much a squeeze would give back (gop.c): unreferenced AUs but the newest, their KB; squeezes since boot
   line("diag gop+: unref %d AUs %lu KB sq %lu", v.gopUnref, (ul)v.gopUnrefKb, (ul)v.squeezes);
+  portENTER_CRITICAL(&snapMux);
+  memcpy(snap, snapNext, sizeof snap);
+  snapAt = now | 1;
+  portEXIT_CRITICAL(&snapMux);
   was = t;
   at = now;
 }

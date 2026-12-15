@@ -35,6 +35,7 @@ typedef struct {
 
 enum sw_parsed { SW_PARSE_BAD, SW_PARSE_UI, SW_PARSE_OFF };
 int sw_parse(const char *arg, sw_ui *out);  // the argument of `ui`: a JSON object or `off`
+const char *sw_phase_name(int phase);       // an sw_phase as the app names it in `p` ("running", "help", ...)
 
 // Where the run's screen comes from, for the face's dots and the status page: 2 on, 1 starting, 0 off. An app that
 // says `o` 1 records the phone's own screen, so the screen is there without Wi-Fi or Screen Mirroring; any other app

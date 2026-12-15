@@ -140,6 +140,8 @@ static const char *const MOODS[] = {"sleeping", "idle", "listening", "thinking",
                                     "content", "wink"};
 static const char *const PHASES[] = {"running", "help", "countdown", "recording", "paused", "resuming", "standby"};
 
+const char *sw_phase_name(int phase) { return phase >= 0 && phase < 7 ? PHASES[phase] : ""; }
+
 static bool picks(rd *r, sw_ui *u) {
   ws(r);
   if (*r->p != '[') return skip(r, 0);

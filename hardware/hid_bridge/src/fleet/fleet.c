@@ -99,9 +99,19 @@ bool fleet_ui_line(fleet *f, const char *arg, uint32_t now) {
     cur(f)->help = true;
     f->report = true;
   }
+  if (u.step > 0 || u.limit > 0) {  // how far it got, for the result (the finish line repeats the last step)
+    cur(f)->step = u.step;
+    cur(f)->limit = u.limit;
+  }
   if (u.finished) {
     if (u.elapsed >= 0) cur(f)->seconds = (uint32_t)u.elapsed;
-    item_done(f, now, u.mood != SW_FAILURE, u.mood == SW_FAILURE ? "the app reported the task failed" : NULL);
+    // The finish line's mood is the run's outcome (the app's Outcome.mood, ios/IPhoneAgent/Agent/StepText.swift):
+    // done success, failed failure, stopped idle. A run stopped on the phone (its Stop, the StopWatch gesture, a
+    // cancelled start: "Stopped") is not a success: the intent did not do its work. Its text is the last step's, so
+    // the error is ours. A failure's text is the app's own reason (the failed step's words, or the start's error).
+    if (u.mood == SW_FAILURE) item_done(f, now, false, u.text[0] ? u.text : "the app reported the task failed");
+    else if (u.mood == SW_IDLE) item_done(f, now, false, "stopped on the phone");
+    else item_done(f, now, true, NULL);
   }
   return true;
 }
@@ -125,6 +135,27 @@ void fleet_answer_line(fleet *f, const char *arg, bool more) {
     size_t want = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
     if (n - (i - 1) < want) f->answer[i - 1] = 0;
   }
+}
+
+void fleet_log_line(fleet *f, const char *line) {
+  // Only a run command's lines, to its last report: the 2.5 s after the finish too, where the app logs why it ended.
+  if (f->kind != FLEET_CMD_RUN || !f->n || !(active(f) || f->state == FLEET_ANSWER)) return;
+  char one[FLEET_LOG_LINE + 1];
+  fleet_cut(line, one, FLEET_LOG_LINE);
+  for (char *p = one; *p; p++) if (*p == '\n' || *p == '\r') *p = ' ';  // one line each: the tail is cut at '\n'
+  size_t len = strlen(one);
+  if (!len) return;
+  size_t drop = 0;  // the oldest whole lines go until this one fits
+  while (f->log_len - drop + len + 1 > FLEET_LOG_MAX) {
+    const char *nl = memchr(f->log + drop, '\n', f->log_len - drop);
+    drop = nl ? (size_t)(nl - f->log) + 1 : f->log_len;
+  }
+  if (drop) memmove(f->log, f->log + drop, f->log_len - drop);
+  f->log_len -= drop;
+  memcpy(f->log + f->log_len, one, len);
+  f->log_len += len;
+  f->log[f->log_len++] = '\n';
+  f->log[f->log_len] = 0;
 }
 
 // ---- state ----
@@ -281,6 +312,8 @@ bool fleet_start(fleet *f, const fleet_cmd *c, uint32_t now, char *err, size_t n
   for (int i = 0; i < c->n; i++) copy(f->items[i].name, sizeof f->items[i].name, c->names[i]);
   f->stop_on_failure = c->stop_on_failure;
   f->timeout_ms = c->timeout_s * 1000u;
+  f->log_len = 0;  // the app's log of this command only
+  f->log[0] = 0;
   f->state = FLEET_WAIT_IDLE;
   f->report = false;
   return true;
@@ -515,6 +548,10 @@ static size_t items_json(const fleet *f, uint32_t now, char *out, size_t n, size
     snprintf(num, sizeof num, ",\"status\":\"%s\",\"seconds\":%lu,\"help\":%s", item_status(it->state),
              (unsigned long)secs, it->help ? "true" : "false");
     o = put(out, n, o, num);
+    if (it->step > 0 || it->limit > 0) {
+      snprintf(num, sizeof num, ",\"step\":%ld,\"limit\":%ld", (long)it->step, (long)it->limit);
+      o = put(out, n, o, num);
+    }
     if (it->error[0]) {
       o = put(out, n, o, ",\"error\":");
       o = put_str(out, n, o, it->error);
@@ -549,12 +586,26 @@ bool fleet_take_report(fleet *f, uint32_t now, char *status, size_t sn, char *re
   if (f->answer[0]) { o = put(result, rn, o, ",\"answer\":"); o = put_str(result, rn, o, f->answer); }
   if (final && err) { o = put(result, rn, o, ",\"error\":"); o = put_str(result, rn, o, err); }
   if (!f->n) o = put(result, rn, o, ",\"stopped\":true");
+  if (final && !ok && f->log_len) {
+    // The app's log tail, last: as many of its newest whole lines as the result still has room for.
+    static const char key[] = ",\"log\":";
+    const char *tail = f->log;
+    size_t fixed = o + sizeof key - 1 + 2;  // the key, the closing brace, the terminator
+    while (*tail && fixed + fleet_json_str(NULL, 0, tail) > rn) {
+      const char *nl = strchr(tail, '\n');
+      tail = nl ? nl + 1 : "";
+    }
+    if (*tail) {
+      o = put(result, rn, o, key);
+      o = put_str(result, rn, o, tail);
+    }
+  }
   put(result, rn, o, "}");
   if (final) f->state = FLEET_NONE;
   return true;
 }
 
-size_t fleet_state_json(const fleet *f, uint32_t now, char *out, size_t n) {
+static size_t state_json(const fleet *f, uint32_t now, char *out, size_t n, bool progress) {
   const char *why;
   bool ready = fleet_ready(f, now, &why);
   char head[64];
@@ -581,10 +632,26 @@ size_t fleet_state_json(const fleet *f, uint32_t now, char *out, size_t n) {
     o = put(out, n, o, states[f->state < 6 ? f->state : 0]);
     o = put(out, n, o, "\",\"intent\":");
     o = put_str(out, n, o, f->items[f->cur < f->n ? f->cur : f->n - 1].name);
+    if (progress && f->state == FLEET_RUNNING && f->sw.live) {  // the app's last `ui` line is about this intent
+      const sw_ui *u = &f->sw.ui;
+      char num[72], text[FLEET_TEXT_MAX + 1];
+      snprintf(num, sizeof num, ",\"step\":%ld,\"limit\":%ld,\"phase\":\"%s\"", (long)u->step, (long)u->limit,
+               sw_phase_name(u->phase));
+      o = put(out, n, o, num);
+      fleet_cut(u->text, text, FLEET_TEXT_MAX);
+      if (text[0]) { o = put(out, n, o, ",\"text\":"); o = put_str(out, n, o, text); }
+      if (u->warn[0]) { o = put(out, n, o, ",\"w\":"); o = put_str(out, n, o, u->warn); }
+    }
     o = put(out, n, o, ",\"intents\":");
     o = items_json(f, now, out, n, o);
     o = put(out, n, o, "}");
   }
   return put(out, n, o, "}");
+}
+
+size_t fleet_state_json(const fleet *f, uint32_t now, char *out, size_t n) {
+  size_t need = state_json(f, now, out, n, true);
+  if (need >= n) need = state_json(f, now, out, n, false);  // too long: the run's progress goes first
+  return need;
 }
 #endif

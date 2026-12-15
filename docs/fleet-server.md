@@ -21,8 +21,9 @@ TestFlight, no changes) then:
 
 - sends `picks ["name", ...]`: its **5 newest** saved intents (names cut to 24 bytes), when they change and every 3
   minutes;
-- sends `ui <json>` lines with the run's state (idle every 5 s; mood, phase, step, `f` finished) and `answer <text>`
-  after a run;
+- sends `ui <json>` lines with the run's state (idle every 5 s; mood, phase, step, text, `f` finished) and
+  `answer <text>` after a run;
+- sends `log <line>` for every (redacted) line of its debug log;
 - runs pick `i` when the board sends the unprompted line `btn run <i>`, and stops a run on `btn stop`.
 
 The board matches a command's intent name against the picks (exact, then ignoring ASCII case), sends `btn run <i>`,
@@ -89,7 +90,7 @@ the ESP32 core; the TLS buffers live in PSRAM (fleet_link.cpp, `fleetCalloc`).
 
 | When | Request | Body / response |
 |---|---|---|
-| every 15 s (5 s while a command runs), and right after a change | `POST /api/v1/esp32/heartbeat` | `{"status":"online","display_name","model","fw","build","fleet_link":"9","transport":"wifi","ip","mirror","vage","up","fleet":{...}}` (`mirror`: Screen Mirroring `off`, `connected` or `on`; `vage`: ms since the last frame; `up`: s since boot; `build`: the first 8 hex digits of the running image's ELF SHA-256, all ESP-IDF keeps in RAM; the dashboard matches them against the image); response `{"cancel":true}` stops the running command |
+| every 15 s (5 s while a command runs), and right after a change | `POST /api/v1/esp32/heartbeat` | `{"status":"online","display_name","model","fw","build","fleet_link":"11","transport":"wifi","ip","mirror","vage","up","health":{...},"fleet":{...}}` (`mirror`: Screen Mirroring `off`, `connected` or `on`; `vage`: ms since the last frame; `up`: s since boot; `build`: the first 8 hex digits of the running image's ELF SHA-256, all ESP-IDF keeps in RAM; the dashboard matches them against the image); response `{"cancel":true}` stops the running command |
 | every 3 s while ready | `GET /api/v1/esp32/fleet/commands?limit=1` | `{"commands":[{"id","command_type","payload",...}]}`; the server marks the command claimed |
 | every 3 s while not ready (no app) | `…&types=board,snap,ota` | the console, the screen and updates still work without the app |
 | every 3 s while an intent runs | `…&types=snap` | the screen, to watch the run |
@@ -101,8 +102,27 @@ the ESP32 core; the TLS buffers live in PSRAM (fleet_link.cpp, `fleetCalloc`).
 `fleet` in the heartbeat:
 ```json
 {"ready":true,"app":1,"hid":1,"why":"","intents":["Morning feed","Post draft"],
- "run":{"command_id":"…","state":"waiting|starting|running|finishing","intent":"Post draft","intents":[…]}}
+ "run":{"command_id":"…","state":"waiting|starting|running|finishing","intent":"Post draft",
+        "step":4,"limit":20,"phase":"running","text":"Opening the drafts","w":"mirror","intents":[…]}}
 ```
+While an intent runs (`state` `running`), `run` says where the app is, from its last `ui` line (fleet link v11):
+`step` and `limit` (the step it is on, the most it may take), `phase` (`running`, `help`, `countdown`, `recording`,
+`paused`, `resuming`, `standby`), `text` (what the app shows, at most 80 bytes, left out when empty) and `w` only
+while the run is paused on a link the user has to fix (`mirror`, `locked`, `hid`). `run.intents` are the result's
+items so far (below).
+
+`health` in the heartbeat (fleet link v11), the board's own numbers, as its `status` says them:
+```json
+{"heap":31240,"blk":18420,"psram":2981200,"rst":"power-on","rssi":-58,"ch":6,"lost":0,"ovf":0,"fz":0,"fps":14.8,
+ "kbps":820,"vage":140,"drop":0,"rdrop":0,"ble_dbm":0,"wifi_dbm":15,"note":"online, ready"}
+```
+`heap` / `blk`: free internal RAM and its largest free block (bytes); `psram`: free PSRAM; `rst`: why the board last
+restarted (`power-on`, `brownout`, `watchdog`, `crash`, `software`, `usb`, `other`); `rssi` / `ch`: the home
+network's signal (dBm, 0 unknown) and channel; `lost`: video packets dropped for good since boot; `ovf`: times the
+stored video filled up; `fz`: 1 while it is full and frozen; `fps`, `kbps`, `vage`: the mirroring video now (`vage` ms
+since the last frame); `drop` / `rdrop`: video notifies and replies dropped on the app's Bluetooth link since boot;
+`ble_dbm` / `wifi_dbm`: the `radio` settings; `note`: what the link did last (`fleet`'s `link`). The board's `diag`
+console line (a `board` command) gives the last 5 s window of its radio and video counters on one line.
 
 Commands:
 
@@ -120,11 +140,25 @@ at the limit the board sends `btn stop` and the intent fails.
 
 Result:
 ```json
-{"intents":[{"name":"Post draft","status":"ok","seconds":37,"help":false}],
- "answer":"Draft posted","error":"<first failure, if any>"}
+{"intents":[{"name":"Post draft","status":"failed","seconds":37,"help":false,"step":7,"limit":20,
+             "error":"Failed: the Post button never showed"}],
+ "answer":"…","error":"<first failure, if any>","log":"<the app's log tail, failed runs only>"}
 ```
 Item `status`: `pending`, `running`, `ok`, `failed`, `skipped`. `help` is true when the run asked for someone at the
-phone (a code, a payment confirm); the run keeps waiting until it is answered or times out.
+phone (a code, a payment confirm); the run keeps waiting until it is answered or times out. Since fleet link v11:
+
+- `step` / `limit`: the step the run reached and the most it could take (the app's `ui` `s` / `l`); left out when
+  the app never said (the intent did not start).
+- An item's `error` when the app ended the run as failed is **the app's own text** (the `ui` line's `t`, at most 80
+  bytes: the failed step's words, or why the run could not start); only when that is empty, `the app reported the
+  task failed`. The board's own reasons are as before (`timed out after N s`, `the app did not start it …`,
+  `cancelled from the dashboard`, …).
+- **A run stopped on the phone** (Stop in the app or the island, a cancelled start) ends `failed` with the error
+  `stopped on the phone`. The app's finish line has mood `idle` for it (`success` for a done run, `failure` for a
+  failed one); before v11 the board took it for a success.
+- `log` (failed runs only): the newest lines of the app's debug log during the command, one per line (`\n` after
+  each). The board keeps the newest 2 KB of the app's `log` lines (each cut to 240 bytes) from the command's start
+  to its last report and nothing otherwise; the result takes as many whole lines from the end as fit its 4 KB.
 
 The board only takes intent commands when it is ready (the app linked and sending its state, the pointer paired, the
 picks known, nothing running), so they wait on the server while it is not; `board` is taken whenever nothing runs, and

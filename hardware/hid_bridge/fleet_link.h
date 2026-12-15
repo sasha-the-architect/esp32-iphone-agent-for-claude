@@ -19,3 +19,6 @@ String fleet_command(const String &arg);
 // The app's lines for a StopWatch screen (`ui`, `picks`, `answer`, `answer+`, `voice`): true when handled (reply
 // set). Only while fleet_active().
 bool fleet_app_line(const String &cmd, const String &arg, String &reply);
+// The app's `log <line>` (its redacted debug log): the newest 2 KB are kept while a fleet run goes, and a failed
+// run's result carries them ("log"). Nothing is kept otherwise.
+void fleet_app_log(const char *line);

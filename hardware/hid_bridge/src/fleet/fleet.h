@@ -22,6 +22,9 @@ enum {
   FLEET_LINE_MAX = 200,     // one line, as the board's own command lines (BLE writes are about this size)
   FLEET_REPLY_MAX = 600,    // one reply kept for the result (`logs` pages are longer: the rest is cut)
   FLEET_CONSOLE_OUT = 3600, // all replies of one `board` command, as JSON (fits the result's 4 KB)
+  FLEET_TEXT_MAX = 80,      // the app's words in the heartbeat's run (`ui` t is 80 bytes already: SW_TEXT_MAX)
+  FLEET_LOG_MAX = 2048,     // the newest of the app's `log` lines during a run, for a failed result's "log"
+  FLEET_LOG_LINE = 240,     // one of them (a BLE write is shorter)
 };
 
 enum {
@@ -49,6 +52,7 @@ typedef struct {
   uint32_t started_at;
   uint32_t seconds;
   bool help;                   // the run asked for help on the phone at some point
+  int32_t step, limit;         // the app's `ui` s / l: how far the run got (0 0: never said)
   char error[FLEET_ERR_MAX + 1];
 } fleet_item;
 
@@ -95,6 +99,11 @@ typedef struct {
   bool console_err;   // a line was refused or answered `err ...`
   char console_out[FLEET_CONSOLE_OUT + 1];  // the replies so far, JSON objects separated by commas
   size_t console_len;
+
+  // The app's `log` lines while a run command goes (fleet_log_line): whole lines, '\n' after each, the oldest
+  // dropped first. A failed run's result carries the tail ("log").
+  char log[FLEET_LOG_MAX + 1];
+  size_t log_len;
 } fleet;
 
 void fleet_init(fleet *f);
@@ -104,6 +113,7 @@ void fleet_link(fleet *f, bool app, bool hid, uint32_t now);  // the app's link 
 bool fleet_ui_line(fleet *f, const char *arg, uint32_t now);  // `ui <json>` | `ui off`; false: not understood
 int fleet_picks_line(fleet *f, const char *arg);              // `picks ["name", ...]`; -1 bad, else count
 void fleet_answer_line(fleet *f, const char *arg, bool more);  // `answer <text>` / `answer+ <more>`
+void fleet_log_line(fleet *f, const char *line);              // `log <line>`: kept only while a run command goes
 
 // Ready for a command: the app is linked and sends its state, the pointer is paired, the quick intents are known
 // and nothing runs. why (optional) gets the reason when not.
@@ -121,10 +131,12 @@ void fleet_cancel(fleet *f);  // the server cancelled the job's command
 bool fleet_tick(fleet *f, uint32_t now, char *out, size_t n);
 
 // A report for the server about the job: status ("running", "success", "failed") and the result JSON. True when
-// there is one; after a final one (success/failed) the job is over and fleet_busy() is false.
+// there is one; after a final one (success/failed) the job is over and fleet_busy() is false. A failed run's result
+// ends with "log": as much of the app's log tail (whole lines) as rn leaves room for.
 bool fleet_take_report(fleet *f, uint32_t now, char *status, size_t sn, char *result, size_t rn);
 
 // What the heartbeat carries about intents: {"ready":..,"why":..,"app":..,"hid":..,"intents":[..],"run":{..}}.
+// While an intent runs, run also says where the app is (step, limit, phase, text, w); those go first when n is short.
 size_t fleet_state_json(const fleet *f, uint32_t now, char *out, size_t n);
 
 // The dashboard's console (`board` commands). loop() asks for the next line when it is due, runs it as the board's

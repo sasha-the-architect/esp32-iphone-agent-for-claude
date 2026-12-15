@@ -347,6 +347,225 @@ static void test_console(void) {
   cJSON_Delete(parsed);
 }
 
+// Starts one run of "Post draft" and brings it to its first `ui` line.
+static void running(fleet *f, const char *id) {
+  fleet_cmd c;
+  char line[48], st[16], res[1024], err[160], json[160];
+  ready(f, 0);
+  snprintf(json, sizeof json, "{\"id\":\"%s\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"Post draft\"}}", id);
+  cmd(&c, json);
+  CHECK(fleet_start(f, &c, 0, err, sizeof err));
+  CHECK(fleet_tick(f, 10, line, sizeof line) && !strcmp(line, "btn run 1"));
+  fleet_ui_line(f, RUN, 1000);
+  CHECK(fleet_take_report(f, 1000, st, sizeof st, res, sizeof res) && !strcmp(st, "running"));
+}
+
+// The final report of a run that ended at `at`, parsed (the caller deletes it).
+static cJSON *final_report(fleet *f, uint32_t at, char *st, size_t sn, char *res, size_t rn) {
+  char line[48];
+  fleet_take_report(f, at, st, sn, res, rn);  // the item's end, still "running" while the answer may come
+  fleet_tick(f, at + FLEET_ANSWER_MS, line, sizeof line);
+  CHECK(fleet_take_report(f, at + FLEET_ANSWER_MS, st, sn, res, rn));
+  CHECK(!fleet_busy(f) && strlen(res) < rn - 1);
+  cJSON *r = cJSON_Parse(res);
+  CHECK(r != NULL);
+  return r;
+}
+
+static const char *str_of(const cJSON *o, const char *key) {
+  const cJSON *v = cJSON_GetObjectItem(o, key);
+  return cJSON_IsString(v) ? v->valuestring : "";
+}
+
+// A failed run says why in the app's own words, and how far it got; a run stopped on the phone is not a success.
+static void test_failure_text_and_stop(void) {
+  fleet f;
+  char st[16], res[4096];
+  running(&f, "f1");
+  fleet_ui_line(&f, "{\"m\":\"acting\",\"p\":\"running\",\"s\":7,\"l\":20,\"t\":\"Tapping Post\"}", 2000);
+  fleet_ui_line(&f, "{\"m\":\"failure\",\"p\":\"standby\",\"s\":7,\"l\":20,\"f\":true,\"e\":31,"
+                    "\"t\":\"Failed: the \\\"Post\\\" button never showed\"}", 32000);
+  cJSON *r = final_report(&f, 32000, st, sizeof st, res, sizeof res);
+  const cJSON *it = cJSON_GetArrayItem(cJSON_GetObjectItem(r, "intents"), 0);
+  CHECK(!strcmp(st, "failed") && !strcmp(str_of(it, "status"), "failed"));
+  CHECK(!strcmp(str_of(it, "error"), "Failed: the \"Post\" button never showed"));
+  CHECK(!strcmp(str_of(r, "error"), "Failed: the \"Post\" button never showed"));  // the dashboard's error_message
+  CHECK(cJSON_GetObjectItem(it, "step")->valueint == 7 && cJSON_GetObjectItem(it, "limit")->valueint == 20);
+  CHECK(cJSON_GetObjectItem(it, "seconds")->valueint == 31);
+  cJSON_Delete(r);
+
+  // No text with the failure (an app that cut it to fit the line): the board's own words.
+  running(&f, "f2");
+  fleet_ui_line(&f, FAIL, 5000);
+  r = final_report(&f, 5000, st, sizeof st, res, sizeof res);
+  it = cJSON_GetArrayItem(cJSON_GetObjectItem(r, "intents"), 0);
+  CHECK(!strcmp(str_of(it, "error"), "the app reported the task failed"));
+  CHECK(cJSON_GetObjectItem(it, "step")->valueint == 2 && cJSON_GetObjectItem(it, "limit")->valueint == 20);  // RUN's
+  cJSON_Delete(r);
+
+  // Stopped on the phone: the finish line's mood is idle (the app's Outcome.stopped), not success.
+  running(&f, "f3");
+  fleet_ui_line(&f, "{\"m\":\"idle\",\"p\":\"standby\",\"s\":2,\"l\":20,\"f\":true,\"e\":9,\"t\":\"Stopped\"}", 9000);
+  r = final_report(&f, 9000, st, sizeof st, res, sizeof res);
+  it = cJSON_GetArrayItem(cJSON_GetObjectItem(r, "intents"), 0);
+  CHECK(!strcmp(st, "failed") && !strcmp(str_of(it, "status"), "failed"));
+  CHECK(!strcmp(str_of(it, "error"), "stopped on the phone") && !strcmp(str_of(r, "error"), "stopped on the phone"));
+  cJSON_Delete(r);
+
+  // A finished run that says nothing of steps has none in its result.
+  running(&f, "f4");
+  fleet_ui_line(&f, DONE, 4000);
+  r = final_report(&f, 4000, st, sizeof st, res, sizeof res);
+  it = cJSON_GetArrayItem(cJSON_GetObjectItem(r, "intents"), 0);
+  CHECK(!strcmp(st, "success") && !cJSON_GetObjectItem(it, "error") && !cJSON_GetObjectItem(r, "log"));
+  cJSON_Delete(r);
+  fleet_init(&f);
+  fleet_link(&f, true, true, 0);
+  fleet_picks_line(&f, "[\"A\"]");
+  fleet_ui_line(&f, IDLE, 0);
+  fleet_cmd c;
+  char line[48], err[160];
+  cmd(&c, "{\"id\":\"f5\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"A\"}}");
+  CHECK(fleet_start(&f, &c, 0, err, sizeof err) && fleet_tick(&f, 10, line, sizeof line));
+  fleet_ui_line(&f, DONE, 100);  // over before a step was shown
+  r = final_report(&f, 100, st, sizeof st, res, sizeof res);
+  it = cJSON_GetArrayItem(cJSON_GetObjectItem(r, "intents"), 0);
+  CHECK(!strcmp(st, "success") && !cJSON_GetObjectItem(it, "step") && !cJSON_GetObjectItem(it, "limit"));
+  cJSON_Delete(r);
+}
+
+// The heartbeat's run says where the app is: step, limit, phase, its words, a warning.
+static void test_progress(void) {
+  fleet f;
+  char out[1024];
+  running(&f, "p1");
+  size_t need = fleet_state_json(&f, 1000, out, sizeof out);
+  cJSON *s = cJSON_Parse(out);
+  const cJSON *run = cJSON_GetObjectItem(s, "run");
+  CHECK(need < sizeof out && run);
+  CHECK(cJSON_GetObjectItem(run, "step")->valueint == 2 && cJSON_GetObjectItem(run, "limit")->valueint == 20);
+  CHECK(!strcmp(str_of(run, "phase"), "running") && !strcmp(str_of(run, "text"), "Opening Clock"));
+  CHECK(!cJSON_GetObjectItem(run, "w") && !strcmp(str_of(run, "state"), "running"));
+  cJSON_Delete(s);
+
+  // Paused on a lost link, with words that need escaping.
+  fleet_ui_line(&f, "{\"m\":\"dizzy\",\"p\":\"paused\",\"s\":5,\"l\":20,\"t\":\"Say \\\"hi\\\" h\xc3\xa9\",\"w\":\"mirror\"}", 2000);
+  fleet_state_json(&f, 2000, out, sizeof out);
+  s = cJSON_Parse(out);
+  run = cJSON_GetObjectItem(s, "run");
+  CHECK(run && cJSON_GetObjectItem(run, "step")->valueint == 5 && !strcmp(str_of(run, "phase"), "paused"));
+  CHECK(!strcmp(str_of(run, "text"), "Say \"hi\" h\xc3\xa9") && !strcmp(str_of(run, "w"), "mirror"));
+  cJSON_Delete(s);
+
+  // Too small for the progress: it goes first, the rest is the state as before; smaller still is cut, never overrun.
+  fleet_state_json(&f, 2000, out, sizeof out);
+  size_t with = strlen(out);
+  char tight[1024];
+  CHECK(with < sizeof tight);
+  size_t without = fleet_state_json(&f, 2000, tight, with);  // one byte short of the whole
+  s = cJSON_Parse(tight);
+  run = cJSON_GetObjectItem(s, "run");
+  CHECK(without < with && strlen(tight) == without && run && !cJSON_GetObjectItem(run, "step"));
+  CHECK(!cJSON_GetObjectItem(run, "text") && !cJSON_GetObjectItem(run, "w") && cJSON_GetObjectItem(run, "intents"));
+  cJSON_Delete(s);
+  char small[20];
+  CHECK(fleet_state_json(&f, 2000, small, sizeof small) == without && strlen(small) == sizeof small - 1);
+
+  // Not while waiting or starting: the app's last line is not about this intent yet.
+  fleet g;
+  fleet_cmd c;
+  char err[160];
+  ready(&g, 0);
+  cmd(&c, "{\"id\":\"p2\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"Post draft\"}}");
+  fleet_start(&g, &c, 0, err, sizeof err);
+  fleet_state_json(&g, 0, out, sizeof out);
+  CHECK(strstr(out, "\"state\":\"waiting\"") && !strstr(out, "\"phase\""));
+}
+
+// The app's `log` lines: kept only during a run, the newest whole lines, on a failed result only, within its cap.
+static void test_log_ring(void) {
+  static fleet f;
+  char st[16], line[64];
+  static char res[4096];  // the link's RESULT_CAP
+  ready(&f, 0);
+  fleet_log_line(&f, "before any run");
+  CHECK(f.log_len == 0);  // nothing runs: not kept
+  running(&f, "l1");
+  fleet_log_line(&f, "step 1: tap \"Post\"");
+  fleet_log_line(&f, "two\nlines\rin one");  // a line stays one line
+  fleet_log_line(&f, "");
+  CHECK(!strcmp(f.log, "step 1: tap \"Post\"\ntwo lines in one\n"));
+  for (int i = 0; i < 200; i++) {  // far more than the ring holds
+    snprintf(line, sizeof line, "line %03d of the app's debug log, h\xc3\xa9", i);
+    fleet_log_line(&f, line);
+  }
+  CHECK(f.log_len <= FLEET_LOG_MAX && strlen(f.log) == f.log_len && f.log[f.log_len - 1] == '\n');
+  CHECK(!strncmp(f.log, "line ", 5) && strstr(f.log, "line 199 of") && !strstr(f.log, "step 1"));  // whole lines, newest
+  size_t kept = f.log_len;
+  fleet_ui_line(&f, "{\"m\":\"failure\",\"p\":\"standby\",\"f\":true,\"t\":\"Failed: no Post button\"}", 3000);
+  fleet_log_line(&f, "run ended: failed");  // the app's last words come after the finish
+  CHECK(f.log_len <= FLEET_LOG_MAX && f.log_len != kept);
+  cJSON *r = final_report(&f, 3000, st, sizeof st, res, sizeof res);
+  const char *log = str_of(r, "log");
+  size_t len = strlen(log);
+  CHECK(!strcmp(st, "failed") && len > 1500);  // all of the ring: this result has the room
+  CHECK(!strncmp(log, "line ", 5) && len >= 18 && !strcmp(log + len - 18, "run ended: failed\n"));
+  cJSON_Delete(r);
+  fleet_log_line(&f, "after the run");
+  CHECK(!strstr(f.log, "after the run"));
+
+  // A long line is cut on a whole character.
+  running(&f, "l2");
+  CHECK(f.log_len == 0);  // a new run starts with an empty ring
+  char big[400];
+  memset(big, 'x', sizeof big);
+  memcpy(big + FLEET_LOG_LINE - 1, "\xc3\xa9", 2);
+  big[sizeof big - 1] = 0;
+  fleet_log_line(&f, big);
+  CHECK(f.log_len == FLEET_LOG_LINE && f.log[FLEET_LOG_LINE - 2] == 'x' && f.log[FLEET_LOG_LINE - 1] == '\n');
+
+  // A result with little room left takes only the newest whole lines; with none, no log; always JSON within the cap.
+  for (int i = 0; i < 40; i++) {
+    snprintf(line, sizeof line, "tail %02d \"quoted\" \\ back", i);
+    fleet_log_line(&f, line);
+  }
+  fleet_ui_line(&f, FAIL, 2000);
+  fleet g = f;
+  char mid[400];
+  r = final_report(&g, 2000, st, sizeof st, mid, sizeof mid);
+  log = str_of(r, "log");
+  len = strlen(log);
+  CHECK(!strcmp(st, "failed") && len > 0 && len < 300 && !strncmp(log, "tail ", 5));
+  CHECK(len >= 24 && !strcmp(log + len - 24, "tail 39 \"quoted\" \\ back\n"));
+  CHECK(!strcmp(str_of(r, "error"), "the app reported the task failed"));
+  cJSON_Delete(r);
+  g = f;
+  g.log_len = 0;
+  r = final_report(&g, 2000, st, sizeof st, res, sizeof res);  // the same result without a log: how long it is
+  cJSON_Delete(r);
+  size_t bare = strlen(res);
+  g = f;
+  char tiny[400];
+  CHECK(bare + 16 < sizeof tiny);
+  r = final_report(&g, 2000, st, sizeof st, tiny, bare + 16);  // room for the key, not for a line
+  CHECK(r && !cJSON_GetObjectItem(r, "log") && cJSON_GetObjectItem(r, "error"));
+  cJSON_Delete(r);
+
+  // A success carries no log, and neither does a console command.
+  running(&f, "l3");
+  fleet_log_line(&f, "all fine");
+  fleet_ui_line(&f, DONE, 2000);
+  r = final_report(&f, 2000, st, sizeof st, res, sizeof res);
+  CHECK(!strcmp(st, "success") && !cJSON_GetObjectItem(r, "log"));
+  cJSON_Delete(r);
+  fleet_cmd c;
+  char err[160];
+  cmd(&c, "{\"id\":\"l4\",\"command_type\":\"board\",\"payload\":{\"line\":\"ping\"}}");
+  CHECK(fleet_start(&f, &c, 0, err, sizeof err));
+  fleet_log_line(&f, "during a console command");
+  CHECK(!strstr(f.log, "console command"));
+}
+
 int main(void) {
   test_parse();
   test_ready_reasons();
@@ -357,6 +576,9 @@ int main(void) {
   test_json();
   test_console();
   test_console_wait();
+  test_failure_text_and_stop();
+  test_progress();
+  test_log_ring();
   if (fails) { printf("%d fleet checks failed\n", fails); return 1; }
   puts("fleet: all tests passed");
   return 0;
