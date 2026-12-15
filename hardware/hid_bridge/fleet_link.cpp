@@ -27,7 +27,7 @@
 #include <esp_ota_ops.h>
 #include "src/fleet/fleet.h"
 
-#define FLEET_LINK_VERSION "9"
+#define FLEET_LINK_VERSION "10"
 // hid_bridge.ino: the board's own command handler (the app's, the CLI's and USB serial's lines) and its status.
 String board(const String &line, const String &id, char who);
 String statusJson(bool full, char who);
@@ -726,6 +726,16 @@ String fleet_command(const String &arg) {
   beatSoon = true;
   board_log("fleet: server set to %s", url.c_str());
   String reply = url.startsWith("http://") ? "ok (plain http: the device key travels unencrypted; use https)" : "ok";
+  // The fleet link runs only with Bluetooth input: a board still in USB input mode (every freshly flashed board) is
+  // switched here, so the setup line is all it needs. In USB mode the board's mouse belongs to whatever it is plugged
+  // into, so the app's pointer calibration moved the Mac's pointer instead of the iPhone's.
+  bool restart = false;
+  if (!hid_ble()) {
+    if (!hid_mode_save(true)) return reply + ", but could not switch to Bluetooth input (hidmode ble)";
+    board_log("fleet: switching to Bluetooth input, restarting");
+    reply += ", Bluetooth input";
+    restart = true;
+  }
   if (name.length()) {
     Preferences b;
     bool same = false;
@@ -736,9 +746,13 @@ String fleet_command(const String &arg) {
     }
     if (!same) {
       board_log("fleet: name set to %s, restarting", name.c_str());
-      restartAt = (millis() + 800) | 1;
-      reply += ", name " + name + ": restarting";
+      reply += ", name " + name;
+      restart = true;
     }
+  }
+  if (restart) {
+    restartAt = (millis() + 800) | 1;
+    reply += ": restarting";
   }
   return reply;
 }

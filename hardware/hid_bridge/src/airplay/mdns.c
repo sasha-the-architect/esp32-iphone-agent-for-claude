@@ -72,11 +72,13 @@ static bool add_service(const char *instance, const char *type, const kv *t, siz
   return e == ESP_OK;
 }
 
+const char *net_hostname(void);  // netcfg.cpp
+
 bool ap_mdns_start(void) {
   size_t n;
   init_strings();
   if (mdns_init() != ESP_OK) return false;
-  mdns_hostname_set("iphone-agent");
+  mdns_hostname_set(net_hostname());  // netcfg.cpp: iphone-agent-1a2b, one per board
   mdns_instance_name_set(ap_cfg.name);
   const kv *a = airplay_txt(&n);
   bool ok = add_service(ap_cfg.name, "_airplay", a, n);

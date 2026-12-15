@@ -41,6 +41,7 @@
 #include "diag.h"
 #include "board_support.h"
 #include "hid_mode.h"
+#include "radio_cfg.h"
 #include <Preferences.h>
 #ifdef HID_TRANSPORT_BLE
 #include "ble_hid.h"
@@ -455,6 +456,7 @@ String board(const String &line, const String &id, char who) {
   // The fleet link (fleet_link.h, docs/fleet-server.md): its server settings, and the app's run state and quick
   // intents, which it sends a board that says it takes them.
   if (cmd == "fleet") return fleet_command(arg);
+  if (cmd == "radio") return radio_command(arg);  // Bluetooth and Wi-Fi power, the hotspot channel (radio_cfg.h)
   if (who == FROM_APP) {
     String reply;
     if (fleet_app_line(cmd, arg, reply)) return reply;
@@ -752,6 +754,11 @@ void setup() {
   readCrash();
   receiverName = boardName();
 
+  {  // boards on one supply: start the radios at different moments (0-2.25 s, from the board's address)
+    uint8_t mac[6];
+    esp_read_mac(mac, ESP_MAC_BT);
+    delay((mac[5] % 16) * 150);
+  }
   net_begin();
   if (!video_begin()) board_log("video: no PSRAM for the GOP buffer");
   if (!wv_begin()) board_log("video: Wi-Fi video channel failed to start");

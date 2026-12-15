@@ -8,6 +8,7 @@
 // reply or an ATT write response never queues behind more than ~2 KB of video. It also leaves MBUF_RESERVE host
 // blocks free, and never sends while a reply or status is waiting.
 #include "ble_link.h"
+#include "radio_cfg.h"
 #include "ble_hid.h"
 #include "ble_hid_target.h"
 #include "ble_slots.h"
@@ -123,6 +124,7 @@ static bool appWorks(const String &line) {
 // setup always falls in it). Later, only phones bonded before can connect: nobody nearby can pair and drive it.
 const uint32_t PAIR_WINDOW_MS = 3 * 60 * 1000;
 static uint32_t pairOpened;  // power-on, or the last unpair
+static bool pairLive = true;  // the window has not run out (millis() wraps after 49.7 days: the time alone would reopen it)
 static NimBLEAddress known[8];  // bonds at boot plus those made in the window
 static int knownCount;
 
@@ -314,7 +316,7 @@ class ServerCb : public NimBLEServerCallbacks {
     if (!ci.isEncrypted()) return;
     NimBLEAddress a = ci.getIdAddress();
     if (!isKnown(a)) {
-      if (millis() - pairOpened >= PAIR_WINDOW_MS || knownCount >= 8) {
+      if (!ble_pair_window_open() || knownCount >= 8) {
         BLE_LOG("conn %u: new phone outside the pairing window, refused\n", ci.getConnHandle());
         NimBLEDevice::deleteBond(a);
         server->disconnect(ci.getConnHandle());
@@ -672,7 +674,8 @@ void ble_begin(const String &name) {
   statusLock = xSemaphoreCreateMutex();
   NimBLEDevice::init(name.c_str());
   NimBLEDevice::setMTU(517);
-  NimBLEDevice::setPower(9);  // dBm: retain link margin during setup, including a board powered by a Mac.
+  // dBm, from the radio settings (radio_cfg.h): 0 by default, not +9, for boards a few inches apart in one enclosure.
+  NimBLEDevice::setPower(radio_ble_dbm());
   NimBLEDevice::setDefaultPhy(BLE_GAP_LE_PHY_1M_MASK, BLE_GAP_LE_PHY_1M_MASK);
   NimBLEDevice::setSecurityAuth(true, false, true);  // bonding, Just Works, LE Secure Connections
   NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
@@ -893,6 +896,7 @@ void ble_unpair() {
   cli_forget_all();                // and paired computers
   knownCount = 0;                  // forgotten phones are strangers now; a new pairing window opens
   pairOpened = millis();
+  pairLive = true;
   bool any = false;
   for (int i = 0; i < MAX_PEERS; i++)
     if (peers[i] >= 0) { server->disconnect(peers[i]); any = true; }  // onDisconnect restarts advertising
@@ -900,15 +904,20 @@ void ble_unpair() {
 }
 
 // Hooks for cli_link.cpp.
-bool ble_pair_window_open() { return millis() - pairOpened < PAIR_WINDOW_MS; }
+bool ble_pair_window_open() {
+  if (pairLive && millis() - pairOpened >= PAIR_WINDOW_MS) pairLive = false;
+  return pairLive;
+}
 // A board on its own battery is rarely just powered on when a phone comes to pair (Henry 2026-11-21): open it again.
 void ble_pair_open() {
   pairOpened = millis();
+  pairLive = true;
   board_log("ble: pairing window open for %lu s", PAIR_WINDOW_MS / 1000);
 }
 // Yellow on the pairing page (Henry 2026-11-22): the window shuts now; bonded phones still reconnect.
 void ble_pair_close() {
   pairOpened = millis() - PAIR_WINDOW_MS;
+  pairLive = false;
   board_log("ble: pairing window closed");
 }
 uint32_t ble_pair_left_ms() { return ble_pair_window_open() ? PAIR_WINDOW_MS - (millis() - pairOpened) : 0; }

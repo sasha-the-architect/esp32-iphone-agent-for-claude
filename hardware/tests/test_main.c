@@ -439,6 +439,7 @@ int mdns_stub_count;
 char mdns_stub_host[32];
 esp_err_t mdns_init(void) { mdns_stub_count = 0; return ESP_OK; }
 esp_err_t mdns_hostname_set(const char *name) { snprintf(mdns_stub_host, sizeof mdns_stub_host, "%s", name); return ESP_OK; }
+const char *net_hostname(void) { return "iphone-agent-1a2b"; }  // netcfg.cpp: one per board
 esp_err_t mdns_instance_name_set(const char *name) { (void)name; return ESP_OK; }
 esp_err_t mdns_service_add(const char *instance, const char *type, const char *proto, uint16_t port,
                            mdns_txt_item_t *txt, size_t n) {

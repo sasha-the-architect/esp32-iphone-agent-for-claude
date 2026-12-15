@@ -11,6 +11,7 @@
 #include "src/net/lan_lock.h"
 #include "src/airplay/airplay.h"
 #include "logbuf.h"
+#include "radio_cfg.h"
 
 #if STA_FROM_SECRETS
 #if __has_include("secrets.h")
@@ -38,6 +39,16 @@ String board_suffix() {
   char s[5];
   snprintf(s, sizeof s, "%02X%02X", mac[4], mac[5]);
   return s;
+}
+
+// The board's network name, iphone-agent-1a2b: boards on one network each need their own (DHCP, mDNS).
+extern "C" const char *net_hostname() {
+  static String h;
+  if (!h.length()) {
+    h = "iphone-agent-" + board_suffix();
+    h.toLowerCase();
+  }
+  return h.c_str();
 }
 
 static String randomPass() {
@@ -83,7 +94,7 @@ static void noDefaultRoute() {
 static void startWifi() {
   WiFi.disconnect(true);
   WiFi.softAPdisconnect(true);
-  WiFi.setHostname("iphone-agent");
+  WiFi.setHostname(net_hostname());
   if (mode == "off") {  // diagnostics: BLE alone on the radio
     WiFi.mode(WIFI_OFF);
   } else if (mode == "sta") {
@@ -95,9 +106,10 @@ static void startWifi() {
     // a password afterwards would also have been joined by an open look-alike with its name.
     WiFi.setMinSecurity(staPass.isEmpty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK);
     WiFi.begin(staSsid.c_str(), staPass.c_str());
+    radio_apply_wifi();  // not the chip's ~20 dBm: boards side by side, one supply (radio_cfg.h)
   } else {
     WiFi.mode(WIFI_AP);
-    WiFi.softAP(apSsid.c_str(), apPass.c_str(), 6, 0, 4);
+    WiFi.softAP(apSsid.c_str(), apPass.c_str(), radio_ap_channel(), 0, 4);  // 1, 6 or 11 by address, or `radio`
     // The phone is centimetres away and powers the board: low TX power cuts the current peaks that made the
     // phone drop its USB power (the board then came back with reset reason "power-on").
     WiFi.setTxPower(WIFI_POWER_5dBm);
@@ -194,13 +206,18 @@ static void retrySta() {
   if (mode != "sta") return;
   if (WiFi.status() == WL_CONNECTED) {
     retryGap = 5000;
+    // Kept a gap ahead while connected: a retryAt left from boot would read as far in the future once millis()
+    // has moved on 24.8 days, and a drop then would never be retried.
+    retryAt = millis() + retryGap;
     return;
   }
   if ((int32_t)(millis() - retryAt) < 0) return;
   WiFi.disconnect();
   WiFi.begin(staSsid.c_str(), staPass.c_str());
+  radio_apply_wifi();
   retryGap = min<uint32_t>(retryGap * 2, 60000);
-  retryAt = millis() + retryGap;
+  // up to 2 s of jitter: boards that lost the same router do not all scan at the same moment on one supply
+  retryAt = millis() + retryGap + esp_random() % 2000;
 }
 
 void net_poll() {
