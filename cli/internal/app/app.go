@@ -61,6 +61,9 @@ const usage = `esp32agent: see and drive an iPhone through an ESP32 Agent board,
   report --intent NAME [--screenshots]   prepare a mail to the developer with one intent; you send it
   upgrade [--check] [--force]      install the latest release
   mcp                              MCP server on stdio
+  serve [--listen ADDR] [--relay URL]   the MCP tools for an agent on another computer: MCP over HTTP on
+                                   ADDR (default 127.0.0.1:7300), and/or dialing out to a relay; token required
+  serve token                      the token (ESP32AGENT_SERVE_TOKEN, else made once in the config dir)
   skill install                    agent skill for Claude Code / Codex
   logs [--board] [--save]          the CLI's log; --board the board's; --save one file for support
   daemon [stop]                    the background process (started automatically)
@@ -146,6 +149,8 @@ func (a *App) Run(args []string) int {
 		return a.daemon(*idle)
 	case "mcp":
 		return a.mcp(os.Stdin)
+	case "serve":
+		return a.serve(rest)
 	case "history":
 		return a.history(rest)
 	case "intent", "intents":
@@ -230,6 +235,8 @@ func newFS(dev *string) *flag.FlagSet {
 
 func (a *App) io(fs *flag.FlagSet, dev *string, args []string) int {
 	aim := fs.Bool("aim", false, "find the pointer on screen and correct a miss before tapping")
+	pick := fs.Bool("pick", false, "text with Chinese: leave the last piece composing, to tap its candidate")
+	flick := fs.Bool("flick", false, "swipe: let go while still moving (system gestures) instead of resting at the end")
 	strict := fs.Bool("strict", false, "with --aim: don't tap when the pointer isn't found (default: tap at the calibrated position)")
 	ms := fs.Int("duration", 1000, "long press, ms")
 	count := fs.Int("count", 1, "taps in a row at the point (2: double tap)")
@@ -241,7 +248,7 @@ func (a *App) io(fs *flag.FlagSet, dev *string, args []string) int {
 		return a.fail(errors.New("usage: esp32agent io tap|longpress|swipe|text|keys|button ..."))
 	}
 	sub, arg := pos[0], strings.Join(pos[1:], " ")
-	req := daemon.Request{Cmd: sub, Device: *dev, Aim: *aim, Strict: *strict, Ms: *ms, Count: *count, Text: arg}
+	req := daemon.Request{Cmd: sub, Device: *dev, Aim: *aim, Strict: *strict, Flick: *flick, Pick: *pick, Ms: *ms, Count: *count, Text: arg}
 	switch sub {
 	case "tap", "longpress", "swipe":
 		n := 2

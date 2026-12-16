@@ -1,6 +1,41 @@
 # Changelog
 
-Full changelog with board firmware and every channel: [manina.ai/docs/changelog](https://manina.ai/docs/changelog).
+Full changelog with board firmware and every channel: [manina.ai/docs/changelog](https://manina.ai/docs/changelog?ref=github).
+
+## CLI npm `esp32agent` 0.1.11 (binary cli-v0.1.9, dsh plugin 0.1.9)
+
+- npm: the postinstall checks the downloaded binary against the SHA-256 written into the package's own
+  `package.json` (`binarySha256`, frozen per npm version) instead of the release's `checksums.txt`, so a replaced
+  release asset fails the install. CI checks the embedded sums against the release.
+- Release: CLI archives get a build provenance attestation (`actions/attest-build-provenance`).
+- Hermes plugin: `esp32agent@0.1.11`.
+
+## App 1.0.16 · firmware 0.2.18 (TestFlight)
+
+**The app talks to the nearer server (Singapore or US) and reaches buttons low on the screen sooner.**
+
+- Server: the app measures the round trip to the Singapore and US gateways and uses the faster one; when one cannot be reached it falls back to the other. Settings › Model shows the server in use ("Singapore · 86 ms").
+- Pointer (Bluetooth): after the pointer is reset (a run's start, a swipe), a target in the lower half is reached from the bottom-left corner: about 0.65 s quicker per such tap, and it lands closer.
+- Replayed swipes say which way the finger moves, so they are no longer replayed backwards.
+- After the app switcher, `open` opens the app for real instead of answering "already open"; the Home Screen is recognized in more languages.
+- A busy or slow moment on the line no longer pauses the run: a call refused with a 5xx is asked again up to five times over about 25 s (it was once).
+- A model call that gets no answer in time opens a new connection, so one dead connection no longer stalls a run for minutes.
+- A run no longer ends "done" right after a tap that only lit the button up (the pointer's hover) without pressing it: it looks again once the screen has settled.
+- Firmware 0.2.18: `home down` parks the pointer in the bottom-left corner (older firmware keeps working with the new app).
+
+## App 1.0.15 · firmware 0.2.17 (TestFlight)
+
+**Fewer wasted steps: the agent taps a screen that keeps moving instead of looking again, and it opens an app for real when it was switched away.**
+
+- A first target that keeps changing by itself (carousels, animations) is tapped instead of looked at again and again.
+- "Already open" is no longer taken on the steps' word alone: when the screen shows another app or the Home Screen, the model opens it again for real.
+- A lone button at the foot of the screen (Continue and the like) is tapped on its words; only a real tab bar's labels are lifted.
+- AssistiveTouch: a menu found open before a tap is closed first, and a faded button a tap already hit is moved aside. Moving it aside before strokes is in, behind a switch that is off for now.
+- App Store Get / Install is handled, and "already open" is said once per real open.
+- Pinyin left as letters on a page is recognised and fixed; diagnostics are asked for only after the review cover is gone.
+- Notifications: a tap on one no longer crashes the app (#245).
+- Chinese typing: pinyin goes in without the ' syllable mark, with a short pause around each committed run, so fewer single characters and wrong homophones (#246).
+- Firmware 0.2.17: the CLI's video goes on from its last unit after a gap (#102).
 
 ## App 1.0.14 · firmware 0.2.16 (TestFlight)
 
@@ -21,6 +56,12 @@ Full changelog with board firmware and every channel: [manina.ai/docs/changelog]
 
 ## Unreleased (main)
 
+- CLI: Chinese goes in pieces of up to 4 characters, each its pinyin and space (the first candidate), and digits and punctuation only after the piece before them is in: a digit typed while pinyin was composing picked a candidate, Chinese punctuation was dropped, and a whole sentence's first guess was often wrong. Common words with a second reading are typed right (银行 yinhang, 了解 liaojie). `type_text` takes `pick` (`io text --pick`) to leave the last piece composing for a candidate tap.
+- CLI: `esp32agent serve --relay` gives up on a relay exchange after 90 s and dials again: a poll on a connection that had died silently waited 9 minutes, and the agent's calls queued at the relay until they timed out.
+- Handsy CLI 0.1.9 on npm: `esp32agent` 0.1.10 and `dsh-esp32agent` 0.1.8 install the cli-v0.1.9 binaries: going Home swipes a second time only when a fresh picture shows the screen unchanged (a late picture made it swipe again on the Home Screen, which opened the app switcher); `esp32agent serve` keeps the daemon running, so an agent no longer meets a new daemon with frozen video after 10 quiet minutes.
+- Handsy CLI 0.1.8 on npm: `esp32agent` 0.1.9 and `dsh-esp32agent` 0.1.7 install the cli-v0.1.8 binaries: going Home over Bluetooth skips Cmd+H (iOS ignores it there), starts the swipe up on the home bar even when the pointer has drifted, and swipes once more if the first left the screen as it was (2 to 3 s instead of about 8, 6 of 6 on an iPhone 15); `swipe` takes `flick` (MCP) / `--flick` (`io swipe`) to let go while moving.
+- Handsy CLI 0.1.7 on npm: `esp32agent` 0.1.8 and `dsh-esp32agent` 0.1.6 install the cli-v0.1.7 binaries: `esp32agent serve` gives an agent on another computer the MCP tools, over HTTP (token required) or by dialing out to a relay.
+- Handsy CLI 0.1.6 on npm: `esp32agent` 0.1.7 and `dsh-esp32agent` 0.1.5 install the cli-v0.1.6 binaries: the macOS build runs on macOS 12 and later (#224); the video goes on from its last unit after a gap on firmware 0.2.17, and turns on the old way on earlier firmware (#102); Go 1.26.11 (#212).
 - Handsy CLI 0.1.5 on npm: `esp32agent` 0.1.6 and `dsh-esp32agent` 0.1.4 install the cli-v0.1.5 binaries (fixes #192, #194, #195).
 
 ## Firmware 0.2.16 (TestFlight)
@@ -225,7 +266,7 @@ More in this build:
 - Agent: a done after only writing (snap, note, file, progress) ends the run, unless that file or snap failed.
 - App: a free-line lease request that never reached the server is asked again (five times) and says the connection failed instead of "busy".
 - App: Files lists every result once under Results and the rest under Files, and searches names and the text of README, notes, csv and txt. A swipe deletes at once (deleting the open folder from ⋯ still asks).
-- Rebrand: Handsy is now Manina AI, at [manina.ai](https://manina.ai) (handsy.tech redirects there). App text,
+- Rebrand: Handsy is now Manina AI, at [manina.ai](https://manina.ai/?ref=github) (handsy.tech redirects there). App text,
   docs, plugin and skill names (`manina`, `manina-run-tasks`) and support addresses use the new name.
 - The name is Manina AI everywhere (App Store has a different app called Manina).
 

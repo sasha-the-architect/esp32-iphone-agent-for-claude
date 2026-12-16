@@ -17,7 +17,9 @@ extension AppModel {
             return say("run not started: " + (startingAgent ? "the last start is still going" : agent.running ? "a run is going" : "recording"))
         }
         if intent?.builtin == "diagnostics" { return await sendDiagnostics() }
-        if IntentStore.unfilled(task) {  // a template: who and what are the user's to fill in first
+        // an intent's own blanks still in the words (Siri, a widget): who and what are the user's to fill in first. Only
+        // the intent's: any [words] is a blank now, and a typed task, or a filled-in value, may have brackets of its own
+        if let intent, intent.blanks.contains(where: task.contains) {
             notice = String(localized: "Edit the parts in [brackets] first, such as who to text or call.")
             return
         }
@@ -32,9 +34,12 @@ extension AppModel {
         lastTask = task
         agent.chatContext = ChatContext.render(threads.current.turns)
         agent.hints = intent?.checklist ?? []
-        agent.cachedPlan = resume || intent?.reusesPlan == false ? nil  // PlanCache (Reuse Plan off: planned afresh)
+        // A template (FillBlanksSheet) runs with this run's words each time: no saved plan or recorded steps of an
+        // earlier filling (they would text the last person again), and nothing learned from it (learnIntent below)
+        let template = intent?.unfilled == true
+        agent.cachedPlan = resume || template || intent?.reusesPlan == false ? nil  // PlanCache (Reuse Plan off: afresh)
             : intent.flatMap { planCache.reload(); return planCache.entry(for: $0)?.plan }
-        agent.replay = intent.map(Replay.init(intent:)) ?? Replay()
+        agent.replay = template ? Replay() : intent.map(Replay.init(intent:)) ?? Replay()
         pointer.overlayStays = Calls.isCall(task, kind: intent?.kind)
         if agent.replay.steps.isEmpty, Calls.isCall(task, kind: intent?.kind) {  // a call: the fast scripted way (Calls.script)
             agent.replay = Replay(steps: Calls.script(task).compactMap { s in s.object.map { Replay.Step(action: $0, sure: true, frame: nil) } })
@@ -543,8 +548,10 @@ extension AppModel {
         }
         if let intent = currentIntent {
             intents.record(intent.id, RunStat(run: runID, ok: outcome == .done, seconds: seconds))
-            learnIntent(intent, run: runID, steps: agent.steps, done: outcome == .done, failed: outcome == .failed,
-                        missed: agent.replay.missed, plan: plan)
+            if !intent.unfilled {  // a template's run had this run's words: its plan and steps are not the intent's
+                learnIntent(intent, run: runID, steps: agent.steps, done: outcome == .done, failed: outcome == .failed,
+                            missed: agent.replay.missed, plan: plan)
+            }
         }
         threads.append(ChatTurn(ask: agent.task, run: runID, outcome: last?["action"]?.str ?? "stopped",
                                 answer: last?["answer"]?.str ?? last?["reason"]?.str ?? "",
@@ -719,8 +726,15 @@ extension AppModel {
     /// Notification actions; tapping the notification itself opens the review.
     func notificationAction(_ action: Notifier.Action?, run: String, kind: Notifier.Kind? = nil) {
         if action == .report || (action == nil && kind == .trouble) {
-            review = nil  // the confirmation sits on the root view
-            askDiagnostics = true
+            // the confirmation sits on the root view: asked once the review cover is gone. Both in one tick, iOS 16
+            // presented it from the cover's dismissal and could abort (Organizer, 1.0.13 (29), iPhone X 16.7.12: an
+            // NSException in -presentViewController run from a transition's completion)
+            guard reviewShown else { review = nil; askDiagnostics = true; return }
+            review = nil
+            Task { @MainActor [weak self] in
+                for _ in 0..<20 where self?.reviewShown == true { try? await Task.sleep(nanoseconds: 100_000_000) }
+                self?.askDiagnostics = true
+            }
             return
         }
         switch action {

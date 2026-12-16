@@ -217,6 +217,9 @@ extension Gestures {
     var lookClock = LookClock()
     var verdictSpent = 0.0, landingSpent = 0.0
     var specUsed = false, specCancelled = false
+    /// The look-ahead started after a tap whose only change was next to its target: maybe the pointer's hover
+    /// highlight rather than the press. Its "done" is not taken (LookAhead.takeSpeculative).
+    var specAfterNearChange = false
     private var lastStepEnded = 0.0
     private var timingIndex = 0
     var deviceHealth: () -> DeviceHealth.Snapshot = { .ok }
@@ -238,7 +241,9 @@ extension Gestures {
     /// off = it goes on by itself. Continue = do it, Skip = don't, Stop = end the run.
     var onConfirm: ((String) async -> HelpChoice)?
     static let askBeforeRiskyKey = "askBeforeRisky"
+    static let askComposedKey = "askComposedSends"
     var askMode: AskMode?  // nil = the stored setting
+    var askComposedSends: Bool?  // nil: Settings › Ask before sending words the agent wrote (default off)
     /// Free line: the actor sees the screen's element list (UITree, built here) and may answer `tap #ID`.
     var screenTree = false
     /// The free line: Spark builds the tree of the sent frame and lists it; the reply brings it back for `tap #ID`.
@@ -853,7 +858,13 @@ extension Gestures {
         // The batch check holds deletes and changes, not a message the task asked to send (2026-11-23: "清空输入框"
         // in the task made the send of "好的，明天见！" wait for an answer nobody saw)
         let batch = inventory.needed && mode != .never && AskMode.kind(reason) != .send
-        let asks = onConfirm != nil && (always || mode.asks(reason) || batch)
+        // Settings switch, off by default (Henry 2026-12-07): a message the agent wrote itself waits for a yes while
+        // someone watches, in every mode ("go ahead (no need to ask for this)" sent replies whose words the task never
+        // gave). Words from the task still go at once; off, nothing changes.
+        let composed = (askComposedSends ?? UserDefaults.standard.bool(forKey: Self.askComposedKey))
+            && !policy.unattended && onConfirm != nil && AskMode.plainSend(reason)
+            ? Self.composedSend(task: task, steps: steps) : nil
+        let asks = onConfirm != nil && (always || mode.asks(reason) || batch || composed != nil)
         if !asks {
             // Unattended, a send the settings don't ask about goes out: a scheduled "send X to Y" is the task itself
             // (11-30: 18 runs held by our own guards, sends among them). Payments, deletes and changes stay skipped.
@@ -866,7 +877,8 @@ extension Gestures {
             return false
         }
         if inventory.needed { Analytics.capture("confirm_shown", ["kind": "inventory", "items": notebook.items.count]) }
-        let (choice, automatic) = await chooseHelp(inventoryReason(reason), confirm: true)
+        let shown = composed.map { reason + " — \u{201C}\($0.prefix(80))\u{201D}" } ?? reason  // the words it will send
+        let (choice, automatic) = await chooseHelp(inventoryReason(shown), confirm: true)
         try Task.checkCancellation()
         switch choice {
         case .stop:
@@ -883,6 +895,18 @@ extension Gestures {
             await screen?.settled()
         }
         return false
+    }
+
+    /// The words of a send the agent wrote itself: the last text it typed is not in the task ("回复他" and it typed a
+    /// reply). Words the task gave ("跟张三说我晚点到" → "我晚点到") are the user's: nil, as is a run that typed nothing.
+    nonisolated static func composedSend(task: String, steps: [JObject]) -> String? {
+        guard let typed = steps.last(where: { $0["action"]?.str == "type" })?["text"]?.str else { return nil }
+        func core(_ t: String) -> String {  // letters and digits, half-width, case folded (HanTyper.core is main-actor)
+            (t.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? t).lowercased().filter { $0.isLetter || $0.isNumber }
+        }
+        let words = core(typed)
+        guard words.count >= 2, !core(task).contains(words) else { return nil }
+        return typed
     }
 
     /// The actor's system prompt: the original, plus an intent's checklist as hints.
@@ -1053,7 +1077,11 @@ extension Gestures {
                     let checked = now()
                     if earlierTap { timing.frameMs += await settle(ignoring: spots, busy: await still()) }
                     let (frame, at, mask) = (screen?.frame, CGPoint(x: x / 1000, y: y / 1000), spots)
-                    let moved = await Vision.off { Vision.changed(seen, frame, at: at, ignore: mask, unknown: !checkFirst) }
+                    var moved = await Vision.off { Vision.changed(seen, frame, at: at, ignore: mask, unknown: !checkFirst) }
+                    if moved, checkFirst, await targetKeepsChanging(seen, frame, at: at, ignore: mask) {
+                        DebugLog.write("step: the target of tap \(i + 1) keeps changing by itself (a countdown, a video); tapping as looked")
+                        moved = false
+                    }
                     DebugLog.write(String(format: "step: target check before tap %d took %.1f s", i + 1, now() - checked))
                     if moved {
                         DebugLog.write("step: the target of tap \(i + 1) changed since the model looked; looking again")
@@ -1149,10 +1177,15 @@ extension Gestures {
             } else {
                 near = false
             }
-            let needsLanding = !big && target != nil && !Self.changedNearTarget(near)
+            // as in tapResult, a change near the target counts only with a change beyond the pointer: a pointer that
+            // landed just off the target shows up in its box alone, and the look-ahead skipped the landing check and
+            // the aimed press again; the model asked for the same tap and the repeat guard held it twice (12-04,
+            // 13 Pro Notes; user runs: Clock's tab tapped 45 off, twice)
+            let needsLanding = !big && target != nil && !(small && Self.changedNearTarget(near))
             if !needsLanding { DebugLog.write("look-ahead: early settle \(stood ? "stood" : "moving")") }
             if needsLanding { DebugLog.write("look-ahead off this round: the tap needs its landing checked") }
             if !needsLanding, lookAheadStands(stood: stood) {
+                specAfterNearChange = target != nil && !big
                 verdict(small)
                 confirmStill(quiet: busy, final: false)  // before the speculative prompt is built from the steps
                 prepareFrame(early)

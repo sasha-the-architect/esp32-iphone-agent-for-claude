@@ -288,4 +288,73 @@ import XCTest
         let removed = TraceStore.prune(root, keep: [], budget: 1)
         XCTAssertEqual(removed, ["20261101-100000", "20261103-100000"], "A's older run and the run of no intent go")
     }
+
+    /// Home's drag (2026-12-07): the new order is the list's, and it is kept.
+    func testIntentsKeepTheOrderTheyAreDraggedInto() {
+        let defaults = UserDefaults(suiteName: "intent-order-\(UUID())")!
+        let store = IntentStore(defaults: defaults)
+        let names = store.items.map(\.name)
+        store.move(from: [0], to: names.count)  // the first to the end
+        XCTAssertEqual(store.items.map(\.name), Array(names.dropFirst()) + [names[0]])
+        XCTAssertEqual(IntentStore(defaults: defaults).items.map(\.name), store.items.map(\.name))
+        store.move(from: [store.items.count - 1], to: 0)  // and back
+        XCTAssertEqual(IntentStore(defaults: defaults).items.map(\.name), names)
+    }
+
+    /// A template's blanks are filled for one run (FillBlanksSheet, 2026-12-07): each blank once, in order.
+    func testATemplatesBlanksAreFilledForOneRun() {
+        let text = "给[联系人]发短信：[内容]"
+        XCTAssertEqual(FillBlanksSheet.blanks(in: text), ["[联系人]", "[内容]"])
+        XCTAssertEqual(FillBlanksSheet.filled(text, blanks: ["[联系人]", "[内容]"], values: [" 张三 ", "晚点到"]), "给张三发短信：晚点到")
+        let twice = "Call [who] and tell [who] about [topic]"
+        XCTAssertEqual(FillBlanksSheet.blanks(in: twice), ["[who]", "[topic]"])
+        XCTAssertEqual(FillBlanksSheet.filled(twice, blanks: ["[who]", "[topic]"], values: ["Mom", "dinner"]),
+                       "Call Mom and tell Mom about dinner")
+        XCTAssertEqual(FillBlanksSheet.blanks(in: "打开备忘录写 hello"), [])
+        XCTAssertFalse(IntentStore.unfilled(FillBlanksSheet.filled(text, blanks: ["[联系人]", "[内容]"], values: ["a", "b"])))
+    }
+
+    /// An intent's learned steps name their run by its time, not its folder name (2026-12-07).
+    func testALearnedRunIsNamedByItsTime() {
+        let date = DateComponents(calendar: .current, year: 2026, month: 12, day: 7, hour: 1, minute: 26).date!
+        let shown = IntentDetailView.runTime("20261207-012600")
+        XCTAssertEqual(shown, date.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
+        XCTAssertFalse(shown.contains("2026"))
+        XCTAssertEqual(IntentDetailView.runTime("20261207-012600", date: date), shown)
+        XCTAssertEqual(IntentDetailView.runTime("rec-odd"), "rec-odd")  // not a time: as it is
+    }
+
+    /// Any [words] is a blank (2026-12-07), 【】 and ［］ too; not an empty or overlong pair, not across lines.
+    func testAnyBracketedWordsAreABlank() {
+        let text = "提醒我 [时间] 去【地点】，带上［东西］，[时间] 前出发"
+        XCTAssertEqual(IntentStore.blanks(in: text), ["[时间]", "【地点】", "［东西］"])
+        XCTAssertEqual(IntentStore.blanks(in: text).map(FillBlanksSheet.label), ["时间", "地点", "东西"])
+        XCTAssertEqual(FillBlanksSheet.filled(text, blanks: IntentStore.blanks(in: text), values: ["8点", "公司", "电脑"]),
+                       "提醒我 8点 去公司，带上电脑，8点 前出发")
+        XCTAssertTrue(IntentStore.unfilled("Remind me at [time]"))
+        for plain in ["打开设置", "选第 [ ] 项", "[]", "[" + String(repeating: "长", count: 21) + "]", "[a\nb]"] {
+            XCTAssertFalse(IntentStore.unfilled(plain), plain)
+        }
+        XCTAssertEqual(IntentStore.blankName("[ 联系人 ]"), "联系人")
+        XCTAssertEqual(ShortcutRun.fill("提醒我 [时间] 去【地点】", input: "8点\n公司"), "提醒我 8点 去公司")
+    }
+
+    /// An intent with recorded or learned steps keeps its brackets as text (2026-12-07): it was saved from what was
+    /// done, so it replays as before; only the six template blanks still count there. A typed one: any [words].
+    func testBracketsInARecordedIntentAreText() {
+        var typed = SavedTask(name: "t", prompt: "Search [iPhone 17] and text [who]")
+        XCTAssertEqual(typed.blanks, ["[who]"], "an intent from before the rule: only the six template blanks")
+        typed.typedBlanks = true
+        XCTAssertEqual(typed.blanks, ["[iPhone 17]", "[who]"])
+        typed.steps = [RecordedStep(action: ["action": .str("tap")], sure: true, frame: nil)]
+        XCTAssertEqual(typed.blanks, ["[who]"], "recorded steps: its words describe what was done")
+        var saved = SavedTask(name: "s", prompt: "打开【微信】看看消息")
+        saved.typedBlanks = true
+        saved.refRun = "20261201-101010"
+        XCTAssertFalse(saved.unfilled)
+        XCTAssertEqual(ShortcutRun.fill(saved.prompt, input: "", any: saved.anyBlanks), saved.prompt)
+        let store = IntentStore(defaults: UserDefaults(suiteName: "blanks-\(UUID())")!)
+        store.add(name: "r", prompt: "Remind me at 【time】")
+        XCTAssertEqual(store.items[0].blanks, ["【time】"], "a new intent: any [words]")
+    }
 }

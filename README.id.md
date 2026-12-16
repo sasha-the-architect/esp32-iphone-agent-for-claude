@@ -45,10 +45,11 @@ Asisten pemrograman (Claude Code, Codex, Cursor, Copilot, dan sebagainya): jika 
 
 | 1. Dapatkan papannya | 2. Flash sekali klik | 3. Pasang aplikasinya |
 |---|---|---|
-| Seeed Studio XIAO ESP32S3 versi biasa (~$7, bukan Sense atau Plus).<br>**[Papan mana yang harus dibeli →](https://manina.ai/where-to-buy-esp32?from=github)** | Colokkan ke Chrome atau Edge dan flash lewat USB. Tidak ada yang perlu dipasang.<br>**[Flash papannya →](https://manina.ai/id/install?from=github)** | Pasang **ESP32 Agent** dan ikuti empat langkah terpandunya.<br>**[Dapatkan di TestFlight →](https://testflight.apple.com/join/1xQHgJcA)** |
+| Seeed Studio XIAO ESP32S3 standar dengan antena eksternal (~$7, bukan Sense); bisa di-flash sekali klik lewat web. Plus juga bisa, tetapi di-flash [secara lokal](#build-from-source).<br>**[Papan mana yang harus dibeli →](https://manina.ai/where-to-buy-esp32?from=github)** | Colokkan ke Chrome atau Edge dan flash lewat USB. Tidak ada yang perlu dipasang.<br>**[Flash papannya →](https://manina.ai/id/install?from=github)** | Pasang **ESP32 Agent** dan ikuti empat langkah terpandunya.<br>**[Dapatkan di TestFlight →](https://testflight.apple.com/join/1xQHgJcA)** |
 
 <p align="center">
   <sub>Lebih suka tinggal colok? <a href="https://manina.ai/hardware?from=github">Daftar tunggu perangkat keras Manina AI</a> · <a href="https://manina.ai/esp32-iphone-agent-setup?ref=github">Panduan penyiapan</a> · <a href="https://manina.ai/docs?ref=github">Dokumentasi</a> · <a href="https://manina.ai/docs/changelog?ref=github">Catatan perubahan</a> · <a href="https://manina.ai/troubleshooting?ref=github">Pemecahan masalah</a></sub><br>
+  <sub>Dari terminal: dengan <a href="https://github.com/Manina-AI/manina">Manina CLI</a>, model Manina mengendalikan iPhone dari Mac (AirPlay + Bluetooth) atau Android lewat adb · <code>npm i -g manina</code></sub><br>
   <sub><b>Diliput oleh</b> <a href="https://hackaday.com/2026/10/14/ai-controls-iphone-via-esp32/">Hackaday</a> · <a href="https://www.digitaltrends.com/phones/a-7-board-lets-an-ai-control-an-iphone-without-jailbreaking-it/">Digital Trends</a> · <a href="https://github.com/ruanyf/weekly/blob/master/docs/issue-415.md">Ruanyf Weekly #415</a> · <a href="https://x.com/seeedstudio/status/2112166890818986187">Seeed Studio</a> &nbsp;|&nbsp; <a href="https://x.com/iamhenryyuan">X @iamhenryyuan</a> · <a href="https://www.xiaohongshu.com/user/profile/5eb444030000000001000194">Xiaohongshu</a> · <a href="https://manina.ai/id?ref=github">manina.ai</a></sub><br>
   <sub><b>Panduan:</b> <a href="https://manina.ai/ai-control-iphone?ref=github">Biarkan AI mengendalikan iPhone</a> · <a href="https://manina.ai/iphone-mcp?ref=github">Server MCP iPhone</a> · <a href="https://manina.ai/claude-code-iphone?ref=github">Claude Code di iPhone</a> · <a href="https://manina.ai/iphone-automation-without-jailbreak?ref=github">Otomatisasi iPhone tanpa jailbreak</a></sub>
 </p>
@@ -58,7 +59,7 @@ Asisten pemrograman (Claude Code, Codex, Cursor, Copilot, dan sebagainya): jika 
 | Model | Peran & Sorotan | Tautan |
 |---|---|---|
 | **Manina&#8209;4B&#8209;HD&#8209;1.0** | **Grounding 4B bobot terbuka** ([`Qwen/Qwen3.5-4B`](https://huggingface.co/Qwen/Qwen3.5-4B), nol data pengguna). Satu lintasan (`<= 1,280` token visual, tanpa zoom): **485 / 501 (96.81%)** di `ScreenSpot-v2 mobile` (**93.36%** pada ikon tanpa label; hanya dua model 72B di papan peringkat publik yang mendapat skor lebih tinggi) dan **1,198 / 1,272 (94.18%)** (`support_kl`) / **1,200 / 1,272 (94.34%)** (`support_kl_iou`) secara keseluruhan. | [🤗&nbsp;Bobot](https://huggingface.co/manina-ai/Manina-4B-HD-1.0?utm_source=github&utm_medium=readme&utm_campaign=model-launch)<br>[🤗&nbsp;Demo](https://huggingface.co/spaces/henryht11111/Manina-4B-HD-1.0-Demo?utm_source=github&utm_medium=readme&utm_campaign=model-launch)<br>[📄&nbsp;arXiv](https://arxiv.org/abs/2612.00985) |
-| **Manina&#8209;4B&#8209;Lite&#8209;1.0** | **Mesin Locate & Act langsung** (640 token): **`84 ms /v1/locate · 113 ms /v1/act`** (server P50, A100), menangani 50%+ langkah langsung pada 2.250+ pengguna TestFlight. Kendalikan Android lewat USB di Web Playground atau iPhone lewat ESP32-S3 (`npm i -g esp32agent`; **Manina CLI — OpenCode untuk Phone-Use** segera hadir). | [⚡&nbsp;Playground](https://manina.ai/id?utm_source=github&utm_medium=readme&utm_campaign=model-launch)<br>[📖&nbsp;Dok&nbsp;API](https://manina.ai/docs?ref=github) |
+| **Manina&#8209;4B&#8209;Lite&#8209;1.0** | **Mesin Locate & Act langsung** (640 token): **`84 ms /v1/locate · 113 ms /v1/act`** (server P50, A100), menangani 50%+ langkah langsung pada 2.250+ pengguna TestFlight. Kendalikan Android lewat USB di Web Playground atau iPhone lewat ESP32-S3 (`npm i -g esp32agent`; dari terminal: [**Manina CLI**](https://github.com/Manina-AI/manina), `npm i -g manina`). | [⚡&nbsp;Playground](https://manina.ai/id?utm_source=github&utm_medium=readme&utm_campaign=model-launch)<br>[📖&nbsp;Dok&nbsp;API](https://manina.ai/docs?ref=github) |
 
 - **Aplikasi Android ([`android/`](android/)).** Agen yang sama di Android 6.0+ (Android 7.0+ di Google Play dengan AI gratis bawaan, tanpa akun): papan berpasangan lewat Bluetooth sementara aplikasi menangkap layar secara asli.
 - **HID USB atau Bluetooth (Aplikasi 1.0.8+, fw v0.2.7+).** Beralih antara USB berkabel dan Bluetooth tanpa kabel di aplikasi—iPhone Lightning bekerja tanpa adaptor kamera saat papan diberi daya eksternal (dibangun di atas karya [@cy41](https://github.com/cy41) pada [#94](https://github.com/onehumanbeing/esp32-iphone-agent/pull/94)).
@@ -83,7 +84,7 @@ Sebagian besar agen iPhone menambatkan ponsel Anda ke Mac yang menjalankan Xcode
 
 ## Cara Kerja
 
-Baru di sini? Baca [kendali AI untuk iPhone](https://manina.ai/ai-control-iphone) dan [cara kerja Manina AI](https://manina.ai/how-it-works).
+Baru di sini? Baca [kendali AI untuk iPhone](https://manina.ai/ai-control-iphone?ref=github) dan [cara kerja Manina AI](https://manina.ai/how-it-works?ref=github).
 
 ```text
 iPhone ──Pencerminan Layar (Wi-Fi)──▶ ESP32-S3 (AirPlay, H.264 TCP :7201)
@@ -107,22 +108,24 @@ iPhone ──Pencerminan Layar (Wi-Fi)──▶ ESP32-S3 (AirPlay, H.264 TCP :72
 
 | Bagian | Catatan |
 |---|---|
-| **Papan ESP32-S3** | [Seeed Studio XIAO ESP32S3](https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/) biasa (PSRAM 8 MB; **bukan** Sense atau Plus), ~$7 ([Amazon](https://amzn.to/3U6QKiz)\* · [tempat membeli](https://manina.ai/docs/hardware)). |
+| **Papan ESP32-S3** | Disarankan: [Seeed Studio XIAO ESP32S3](https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/) standar dengan antena eksternal (PSRAM 8 MB; **bukan** Sense), bisa di-flash sekali klik lewat web, ~$7 ([Seeed Studio](https://www.seeedstudio.com/XIAO-ESP32S3-p-5627.html?sensecap_affiliate=MYRJTXl&referring_service=link)\* · [tempat membeli](https://manina.ai/docs/hardware?ref=github)). **Plus** juga berfungsi, tetapi flasher web belum mendukungnya: [flash secara lokal](#build-from-source). |
 | **Kabel USB-C** | Kabel data USB-C pendek, mis. [Anker 60W 1 ft](https://amzn.to/4yvNyvi)\* (atau daya USB eksternal pada mode Bluetooth). |
 | **iPhone** | iOS 18+ (App Store) atau iOS 16.4+ di [TestFlight](https://testflight.apple.com/join/1xQHgJcA) (termasuk iPhone 8 / X). USB-C dicolok langsung; Lightning memakai mode Bluetooth atau Adaptor Kamera. |
 | **Model penglihatan** | Jalur gratis bawaan, [Manina API](https://manina.ai/id?ref=github), atau endpoint penglihatan apa pun yang kompatibel dengan OpenAI. |
 
-<sub>\* Tautan afiliasi (Amazon Associate). Catatan lengkap perangkat keras & adaptor: <a href="https://manina.ai/docs/hardware">panduan perangkat keras</a> · <a href="https://manina.ai/esp32-iphone-agent-setup">panduan penyiapan</a>.</sub>
+<sub>\* Tautan afiliasi (Seeed Studio, Amazon Associate): kami mungkin mendapat komisi tanpa biaya tambahan bagi Anda. Catatan lengkap perangkat keras & adaptor: <a href="https://manina.ai/docs/hardware?ref=github">panduan perangkat keras</a> · <a href="https://manina.ai/esp32-iphone-agent-setup?ref=github">panduan penyiapan</a>.</sub>
 
-1. **Flash papannya** di Chrome/Edge pada **[manina.ai/id/install](https://manina.ai/id/install)** lewat USB (~30 detik).
+1. **Flash papannya** di Chrome/Edge pada **[manina.ai/id/install](https://manina.ai/id/install?ref=github)** lewat USB (~30 detik).
 2. **Pasang ESP32 Agent** dari **[TestFlight](https://testflight.apple.com/join/1xQHgJcA)**.
 3. **Selesaikan 4 langkah terpandu di aplikasi:** pasangkan BLE → Pencerminan Layar ke *ESP32 Agent* → aktifkan AssistiveTouch (dikalibrasi otomatis) → pilih jalur AI gratis atau tambahkan kunci API.
 4. **Jalankan tugas:** ketik tujuan (*"Open Settings and go to Wi-Fi"*) lalu ketuk **Start** (juga bisa dipicu lewat Siri, Pintasan, widget, atau Pusat Kontrol).
 
+<a id="build-from-source"></a>
+
 <details>
 <summary><b>Papan eksperimental & membangun firmware / aplikasi iOS dari sumber (Xcode & arduino-cli)</b></summary>
 
-- **Papan eksperimental:** **M5Stack StopWatch** (ESP32-S3 layar bundar dengan baterai, khusus Bluetooth; flash di [manina.ai/id/install?board=m5stopwatch](https://manina.ai/id/install?board=m5stopwatch), TestFlight 1.0.9+). Dokumentasi HID Bluetooth kustom & Zectrix Note 4: [docs/bluetooth-hid.md](docs/bluetooth-hid.md) · [docs/note4-bluetooth.md](docs/note4-bluetooth.md).
+- **Papan eksperimental:** **M5Stack StopWatch** (ESP32-S3 layar bundar dengan baterai, khusus Bluetooth; flash di [manina.ai/id/install?board=m5stopwatch](https://manina.ai/id/install?board=m5stopwatch&ref=github), TestFlight 1.0.9+). Dokumentasi HID Bluetooth kustom & Zectrix Note 4: [docs/bluetooth-hid.md](docs/bluetooth-hid.md) · [docs/note4-bluetooth.md](docs/note4-bluetooth.md).
 - **Bangun & flash firmware dari sumber** ([arduino-cli](https://arduino.github.io/arduino-cli/) + core ESP32 3.3.x + `NimBLE-Arduino@2.5.1`; selalu gunakan `flash.sh` agar ukuran penyangga BLE `nimble_cfg.h` diterapkan):
   ```bash
   arduino-cli lib install "NimBLE-Arduino@2.5.1"
@@ -140,7 +143,9 @@ iPhone ──Pencerminan Layar (Wi-Fi)──▶ ESP32-S3 (AirPlay, H.264 TCP :72
 
 ## Memakai dari Agen Pemrograman (MCP & CLI)
 
-Kendalikan iPhone sungguhan dari komputer Anda lewat Bluetooth atau Wi-Fi (`esp32agent net join`) memakai [`esp32agent`](https://manina.ai/docs/cli) (fw papan v0.2.2+, MCP Registry `io.github.onehumanbeing/esp32agent`, tanpa aplikasi iOS). Panduan: [server MCP iPhone](https://manina.ai/iphone-mcp) · [panduan Claude Code](https://manina.ai/claude-code-iphone) · [dok CLI](cli/README.md) · [Skill agen](skills/manina/SKILL.md) · [llms.txt](https://manina.ai/llms.txt) ([lengkap](https://manina.ai/llms-full.txt)) · <a href="https://glama.ai/mcp/servers/onehumanbeing/esp32-iphone-agent"><img src="https://glama.ai/mcp/servers/onehumanbeing/esp32-iphone-agent/badges/score.svg" alt="Server MCP esp32-iphone-agent di Glama" height="18" align="absmiddle"></a>
+Kendalikan iPhone sungguhan dari komputer Anda lewat Bluetooth atau Wi-Fi (`esp32agent net join`) memakai [`esp32agent`](https://manina.ai/docs/cli?ref=github) (fw papan v0.2.2+, MCP Registry `io.github.onehumanbeing/esp32agent`, tanpa aplikasi iOS). Panduan: [server MCP iPhone](https://manina.ai/iphone-mcp?ref=github) · [panduan Claude Code](https://manina.ai/claude-code-iphone?ref=github) · [dok CLI](cli/README.md) · [Skill agen](skills/manina/SKILL.md) · [llms.txt](https://manina.ai/llms.txt) ([lengkap](https://manina.ai/llms-full.txt)) · <a href="https://glama.ai/mcp/servers/onehumanbeing/esp32-iphone-agent"><img src="https://glama.ai/mcp/servers/onehumanbeing/esp32-iphone-agent/badges/score.svg" alt="Server MCP esp32-iphone-agent di Glama" height="18" align="absmiddle"></a>
+
+Juga dari kami: [Manina CLI](https://github.com/Manina-AI/manina) mengendalikan iPhone (AirPlay + Bluetooth dari Mac) atau Android (adb) dari terminal Anda dengan model milik Manina; `manina skill install` menambahkannya ke Claude Code dan Codex.
 
 ```bash
 # Plugin Claude Code (server MCP + skill)
@@ -174,6 +179,22 @@ hermes plugins install \
 
 </details>
 
+### Studi kasus: tes E2E bahasa alami dengan Midscene
+
+[Midscene](https://github.com/web-infra-dev/midscene) menjalankan tes `aiAct` / `aiAssert` / `aiQuery` dengan laporan replay langkah demi langkah di iPhone tanpa modifikasi melalui board ini, lewat [`@midscene/ios-esp32`](https://github.com/web-infra-dev/midscene-test-everything/tree/main/packages/ios-esp32) (adaptor Midscene Connect di atas `esp32agent`). Tanpa Mode Pengembang, penandatanganan Xcode, atau WebDriverAgent. Dibuat oleh [@await-ovo](https://github.com/await-ovo) ([#227](https://github.com/onehumanbeing/esp32-iphone-agent/issues/227)). [Panduan lengkap](https://manina.ai/docs/midscene?ref=github).
+
+```bash
+npx @midscene/ios-esp32   # menjalankan Midscene Connect di http://127.0.0.1:5820
+```
+
+```ts
+import { agentOverConnectProtocol } from '@midscene/connect';
+
+const agent = await agentOverConnectProtocol({ url: 'http://127.0.0.1:5820' });
+await agent.aiAct('Open Settings and tap General');
+await agent.aiAssert('The General settings page is visible');
+```
+
 ## Arsitektur, Batasan & Referensi
 
 ```text
@@ -185,7 +206,7 @@ harness/    Putaran devicectl nirkabel (Mac → iPhone → OTA papan → log)
 docs/       Protokol BLE (ble-protocol.md), ekspor jejak, catatan papan
 ```
 
-- **Batasan utama:** sumber AirPlay harus **iPhone/iPad** (Pencerminan Layar macOS tidak didukung); aliran cermin adalah `480×1040` hingga 5 fps; iOS menyembunyikan kode sandi, Apple Pay, dan video DRM di AirPlay; biarkan ponsel tidak terkunci dalam mode potret (iPad mendukung kedua orientasi layar penuh); masukan bahasa Tionghoa mengetik pinyin lewat `Ctrl+Space` (tanpa emoji). Macet? Lihat [pemecahan masalah](https://manina.ai/troubleshooting).
+- **Batasan utama:** sumber AirPlay harus **iPhone/iPad** (Pencerminan Layar macOS tidak didukung); aliran cermin adalah `480×1040` hingga 5 fps; iOS menyembunyikan kode sandi, Apple Pay, dan video DRM di AirPlay; biarkan ponsel tidak terkunci dalam mode potret (iPad mendukung kedua orientasi layar penuh); masukan bahasa Tionghoa mengetik pinyin lewat `Ctrl+Space` (tanpa emoji). Macet? Lihat [pemecahan masalah](https://manina.ai/troubleshooting?ref=github).
 
 <details>
 <summary><b>Model kustom, prompt, harness pengembangan nirkabel & peta jalan</b></summary>
@@ -240,7 +261,7 @@ Jika Anda menggunakan `Manina-4B-HD-1.0` dalam riset Anda, mohon sitasi [laporan
 ```
 
 - **Pemakaian yang bertanggung jawab:** otomatiskan hanya perangkat dan akun yang Anda miliki atau yang boleh Anda operasikan, serta jaga kendali berhenti tetap dalam jangkauan.
-- **Kontribusi & kontak:** PR diarahkan ke `main` ([CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md); [`release-1.0`](https://github.com/onehumanbeing/esp32-iphone-agent/tree/release-1.0) diarsipkan untuk peninjauan). Kontak: [support@manina.ai](mailto:support@manina.ai) · [manina.ai](https://manina.ai/id).
+- **Kontribusi & kontak:** PR diarahkan ke `main` ([CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md); [`release-1.0`](https://github.com/onehumanbeing/esp32-iphone-agent/tree/release-1.0) diarsipkan untuk peninjauan). Kontak: [support@manina.ai](mailto:support@manina.ai) · [manina.ai](https://manina.ai/id?ref=github).
 - **Ucapan terima kasih:** [UxPlay](https://github.com/FDH2/UxPlay) · [NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino) · [M5Unified](https://github.com/m5stack/M5Unified) & [M5GFX](https://github.com/m5stack/M5GFX) · [Arduino ESP32](https://github.com/espressif/arduino-esp32) & [TinyUSB](https://github.com/hathach/tinyusb) · [@cy41](https://github.com/cy41) ([#94](https://github.com/onehumanbeing/esp32-iphone-agent/pull/94)).
 - **Lisensi & atribusi:** [MIT](LICENSE), kecuali `hardware/hid_bridge/src/airplay/` ([GPL-3.0](hardware/hid_bridge/src/airplay/LICENSE-GPL.md), sehingga biner firmware yang menautkannya didistribusikan di bawah GPL-3.0) dan [`skills/`](skills/) ([MIT-0](skills/LICENSE)). **Membangun di atas proyek ini?** Simpan [LICENSE](LICENSE) dan cantumkan **[ESP32 iPhone Agent by Henry Yuan](https://github.com/onehumanbeing/esp32-iphone-agent)** di README, demo, dan unggahan Anda ([NOTICE](NOTICE)).
 

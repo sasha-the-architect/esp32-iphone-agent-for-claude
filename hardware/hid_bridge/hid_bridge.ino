@@ -222,6 +222,12 @@ String run(const String &line) {
     // `home [MS [UP]]`: another report interval (1-30 ms) or number of reports up. The app tunes UP per iPad
     // (Pointer.homeUp); UP 0 goes to the left edge only, and the app then moves up the measured way.
     long gap = homeReportMs(), up = homeUpReports();
+    if (arg == "down") {  // `home down`: the bottom-left corner, left first, then down the left edge; a target low on the
+      // screen is a short move from there (the move's time grows with its length on Bluetooth, ~1.5 s across the screen)
+      for (int i = 0; i < HOME_REPORTS; i++) { mouse.move(-127, 0); delay(gap); }
+      for (int i = 0; i < up; i++) { mouse.move(0, 127); delay(gap); }
+      return "ok";
+    }
     if (arg.length() && (sscanf(arg.c_str(), "%ld %ld", &gap, &up) < 1 || gap < 1 || gap > 30 || up < 0 || up > 60))
       return "err usage: home [MS 1-30 [UP 0-60]]";
     for (int i = 0; i < HOME_REPORTS; i++) { mouse.move(-127, 0); delay(gap); }
@@ -428,8 +434,12 @@ String board(const String &line, const String &id, char who) {
   // Getting the board back on a network outranks the app's use of it (2026-11-11): `net` goes through.
   if (who == FROM_CLI && !arb_allowed(ARB_CLI, ble_app_active()) && cmd != "crash" && cmd != "net") return APP_BUSY;
   if (cmd == "stream") {
-    if (arg != "on" && arg != "off") return "err usage: stream on|off";
-    video_stream(arg == "on", who);
+    unsigned long at = 0;
+    char extra;
+    bool resume = sscanf(arg.c_str(), "on at %lu %c", &at, &extra) == 1;
+    if (arg != "on" && arg != "off" && !resume) return "err usage: stream on [at MS]|off";
+    video_stream(arg != "off", who);
+    if (resume && who == FROM_CLI) video_cli_resume(at);
     return "ok";
   }
   // A computer on the USB link with the board in USB input mode: the board's mouse and keyboard are that computer's

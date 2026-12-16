@@ -11,8 +11,9 @@
 <p align="center"><img src="docs/cover.png" alt="Manina AI for Android" width="640"></p>
 
 <p align="center">
-  <a href="https://github.com/onehumanbeing/esp32-iphone-agent/releases/download/android-app-0.2.4/manina-ai-android-0.2.4-oss.apk"><img src="https://img.shields.io/badge/Download%20APK-0.2.4-111111?style=for-the-badge&logo=android&logoColor=white" alt="Download APK"></a><br>
-  <sub>Open-source build, Android 6.0+. Use it with your own model provider's key (Settings › Model). Google Play build (no key needed) is in review.</sub>
+  <a href="https://play.google.com/store/apps/details?id=ai.manina.agent"><img src="https://img.shields.io/badge/Google%20Play-Manina%20AI-111111?style=for-the-badge&logo=googleplay&logoColor=white" alt="Get it on Google Play"></a>
+  <a href="https://github.com/onehumanbeing/esp32-iphone-agent/releases/download/android-app-0.2.12/manina-ai-android-0.2.12-oss.apk"><img src="https://img.shields.io/badge/Download%20APK-0.2.12-111111?style=for-the-badge&logo=android&logoColor=white" alt="Download APK"></a><br>
+  <sub>Google Play build (Android 7.0+): built-in Manina AI Free, no key needed. Open-source APK (Android 6.0+): bring your own model provider's key (Settings › Model).</sub>
 </p>
 
 <p align="center">
@@ -21,7 +22,7 @@
 </p>
 
 > Ported from the iOS app almost in one shot by an AI coding agent, then tested on real phones. Found a bug? Open an
-> issue with the run's trace (Runs › a run › ⋯ › Export trace) and we'll look. A Google Play release is in review.
+> issue with the run's trace (Runs › a run › ⋯ › Export trace) and we'll look. Live on [Google Play](https://play.google.com/store/apps/details?id=ai.manina.agent).
 
 ## What it is
 
@@ -46,9 +47,20 @@ notification; you do it and tap Next. Nothing is tapped for you.
 - Google Play build: nothing else. Manina AI Free runs without an account (the phone is checked with Play Integrity).
 - `oss` build (this repository): your own model provider's key (Settings › Model), any OpenAI-compatible endpoint with image input.
 
+## Tested phones
+
+Real phones with a real board, end to end (pair, then run tasks):
+
+| Android | Phone | App | Checked |
+| --- | --- | --- | --- |
+| 6.0.1 | Xiaomi Mi Note (MIUI 9) | 0.2.4 | Pairing (in Bluetooth settings), Settings and Calculator tasks, firmware update, CLI |
+| 11 | Redmi Note 11 5G (MIUI 12.5, no Google services) | 0.2.5 | Pairing in the app, Calculator 12+34 (8 steps), Settings search with Chinese typing |
+| 12 | Redmi Note 11 5G (MIUI 13) | 0.2.6 | Pairing in the app, then 15 different tasks, 14 passed: Calculator, Android version and storage in Settings, dark mode, a timer and an alarm (Clock), Calendar, a note in Chinese, a browser search, Weather, Files, Gallery, an app store search. Not yet: dragging the brightness slider |
+| 13 | Redmi Note 11 5G (HyperOS 1.0) | 0.2.7 | Pairing in the app from scratch (~25 s), then 15 different tasks, 14 passed: Calculator (five sums), Android version and storage in Settings, dark mode, a timer and an alarm, Calendar, a note in Chinese, a browser search, Weather, Files, an app store search, tasks in dark mode, the notification prompt. Gallery was empty, so "the latest photo" had no answer |
+
 ## Quick start
 
-1. [Download the APK](https://github.com/onehumanbeing/esp32-iphone-agent/releases/download/android-app-0.2.4/manina-ai-android-0.2.4-oss.apk) and open it on the phone (allow installing from your browser when Android asks), or build it yourself (see [Build](#build)). Google Play once the release is out.
+1. Install **Manina AI** from **[Google Play](https://play.google.com/store/apps/details?id=ai.manina.agent)** (Android 7.0+, no key needed), or [download the open-source APK](https://github.com/onehumanbeing/esp32-iphone-agent/releases/download/android-app-0.2.12/manina-ai-android-0.2.12-oss.apk) (Android 6.0+, allow installing from your browser when Android asks), or build it yourself (see [Build](#build)).
 2. Open it and read the disclosure: tap **Agree and continue**.
 3. **Settings › Model**: pick a provider and paste its key (the Play build needs none).
 4. **Settings › Board › Pair a board**: turn the board on near the phone, pick it in Android's list and confirm.
@@ -86,6 +98,9 @@ Play build until then. Keys and tokens are stored encrypted with an Android Keys
    - **Later** skips any step; Home shows what's still missing.
 3. **Model** (`oss`): Settings › Model, pick a provider and paste the key. The Play build is ready without this.
 4. **Home** shows four chips: *Board*, *Screen capture*, *Pointer*, *Model*. A grey one is a step left; tap it to fix it.
+5. **Xiaomi / Redmi / POCO**: MIUI blocks apps from opening other apps in the background. Tap the line on Home (or
+   Settings › Apps › Manina AI › Other permissions) and turn on **Display pop-up windows while running in the background**,
+   so Manina can open apps directly instead of looking for their icons.
 
 ## Everyday use
 
@@ -196,10 +211,10 @@ Protocol details: [docs/bluetooth-hid.md](../docs/bluetooth-hid.md#android-targe
 
 - The screen is captured only while a task you started runs, after Android's consent for that task.
 - Screenshots and your task go to Manina's model servers to decide each step. See the
-  [privacy policy](https://manina.ai/privacy).
+  [privacy policy](https://manina.ai/privacy?ref=github).
 - Protected screens (black in capture) stop the task and hand back to you. The app never works around them.
 - Nothing runs in the background, at boot or on a schedule. Sign-in tokens and keys are encrypted with an Android
-  Keystore key. Delete your account at [manina.ai/delete-account](https://manina.ai/delete-account).
+  Keystore key. Delete your account at [manina.ai/delete-account](https://manina.ai/delete-account?ref=github).
 
 ## Google Play notes
 

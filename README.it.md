@@ -45,10 +45,11 @@ Assistenti di codice (Claude Code, Codex, Cursor, Copilot, ecc.): se copi, porti
 
 | 1. Prendi la scheda | 2. Flash in un clic | 3. Installa l'app |
 |---|---|---|
-| Una Seeed Studio XIAO ESP32S3 base (~7 $, non Sense né Plus).<br>**[Quale scheda comprare →](https://manina.ai/where-to-buy-esp32?from=github)** | Collega a Chrome o Edge e fai il flash via USB. Niente da installare.<br>**[Flash della scheda →](https://manina.ai/it/install?from=github)** | Installa **ESP32 Agent** e segui i quattro passi guidati.<br>**[Scaricala da TestFlight →](https://testflight.apple.com/join/1xQHgJcA)** |
+| Una Seeed Studio XIAO ESP32S3 standard con antenna esterna (~7 $, non Sense), flash in un clic dal web. Anche la Plus va bene, ma si flasha [in locale](#build-from-source).<br>**[Quale scheda comprare →](https://manina.ai/where-to-buy-esp32?from=github)** | Collega a Chrome o Edge e fai il flash via USB. Niente da installare.<br>**[Flash della scheda →](https://manina.ai/it/install?from=github)** | Installa **ESP32 Agent** e segui i quattro passi guidati.<br>**[Scaricala da TestFlight →](https://testflight.apple.com/join/1xQHgJcA)** |
 
 <p align="center">
   <sub>Preferisci qualcosa di pronto all'uso? <a href="https://manina.ai/hardware?from=github">Lista d'attesa hardware Manina AI</a> · <a href="https://manina.ai/esp32-iphone-agent-setup?ref=github">Guida di configurazione</a> · <a href="https://manina.ai/docs?ref=github">Documentazione</a> · <a href="https://manina.ai/docs/changelog?ref=github">Registro delle modifiche</a> · <a href="https://manina.ai/troubleshooting?ref=github">Risoluzione dei problemi</a></sub><br>
+  <sub>Da terminale: con <a href="https://github.com/Manina-AI/manina">Manina CLI</a> il modello di Manina guida un iPhone da un Mac (AirPlay + Bluetooth) o un Android via adb · <code>npm i -g manina</code></sub><br>
   <sub><b>Ne hanno parlato</b> <a href="https://hackaday.com/2026/10/14/ai-controls-iphone-via-esp32/">Hackaday</a> · <a href="https://www.digitaltrends.com/phones/a-7-board-lets-an-ai-control-an-iphone-without-jailbreaking-it/">Digital Trends</a> · <a href="https://github.com/ruanyf/weekly/blob/master/docs/issue-415.md">Ruanyf Weekly #415</a> · <a href="https://x.com/seeedstudio/status/2112166890818986187">Seeed Studio</a> &nbsp;|&nbsp; <a href="https://x.com/iamhenryyuan">X @iamhenryyuan</a> · <a href="https://www.xiaohongshu.com/user/profile/5eb444030000000001000194">Xiaohongshu</a> · <a href="https://manina.ai/it?ref=github">manina.ai</a></sub><br>
   <sub><b>Guide:</b> <a href="https://manina.ai/ai-control-iphone?ref=github">Far controllare un iPhone a un'IA</a> · <a href="https://manina.ai/iphone-mcp?ref=github">Server MCP per iPhone</a> · <a href="https://manina.ai/claude-code-iphone?ref=github">Claude Code su iPhone</a> · <a href="https://manina.ai/iphone-automation-without-jailbreak?ref=github">Automazione iPhone senza jailbreak</a></sub>
 </p>
@@ -58,7 +59,7 @@ Assistenti di codice (Claude Code, Codex, Cursor, Copilot, ecc.): se copi, porti
 | Modello | Ruolo e Punti Salienti | Link |
 |---|---|---|
 | **Manina&#8209;4B&#8209;HD&#8209;1.0** | **Grounding 4B open-weight** ([`Qwen/Qwen3.5-4B`](https://huggingface.co/Qwen/Qwen3.5-4B), zero dati utente). Singolo passaggio (`<= 1,280` token visivi, senza zoom): **485 / 501 (96.81%)** su `ScreenSpot-v2 mobile` (**93.36%** su icone senza etichetta; solo due modelli da 72B nella classifica pubblica ottengono di più) e **1,198 / 1,272 (94.18%)** (`support_kl`) / **1,200 / 1,272 (94.34%)** (`support_kl_iou`) complessivi. | [🤗&nbsp;Pesi](https://huggingface.co/manina-ai/Manina-4B-HD-1.0?utm_source=github&utm_medium=readme&utm_campaign=model-launch)<br>[🤗&nbsp;Demo](https://huggingface.co/spaces/henryht11111/Manina-4B-HD-1.0-Demo?utm_source=github&utm_medium=readme&utm_campaign=model-launch)<br>[📄&nbsp;arXiv](https://arxiv.org/abs/2612.00985) |
-| **Manina&#8209;4B&#8209;Lite&#8209;1.0** | **Motore Locate & Act live** (640 token): **`84 ms /v1/locate · 113 ms /v1/act`** (P50 lato server, A100), gestisce oltre il 50% dei passi reali su oltre 2.250 utenti TestFlight. Guida Android via USB nel Web Playground o iPhone tramite ESP32-S3 (`npm i -g esp32agent`; **Manina CLI — OpenCode per Phone-Use** in arrivo). | [⚡&nbsp;Playground](https://manina.ai/it?utm_source=github&utm_medium=readme&utm_campaign=model-launch)<br>[📖&nbsp;Docs&nbsp;API](https://manina.ai/docs?ref=github) |
+| **Manina&#8209;4B&#8209;Lite&#8209;1.0** | **Motore Locate & Act live** (640 token): **`84 ms /v1/locate · 113 ms /v1/act`** (P50 lato server, A100), gestisce oltre il 50% dei passi reali su oltre 2.250 utenti TestFlight. Guida Android via USB nel Web Playground o iPhone tramite ESP32-S3 (`npm i -g esp32agent`; da terminale: [**Manina CLI**](https://github.com/Manina-AI/manina), `npm i -g manina`). | [⚡&nbsp;Playground](https://manina.ai/it?utm_source=github&utm_medium=readme&utm_campaign=model-launch)<br>[📖&nbsp;Docs&nbsp;API](https://manina.ai/docs?ref=github) |
 
 - **App Android ([`android/`](android/)).** Lo stesso agente su Android 6.0+ (Android 7.0+ su Google Play con IA gratuita integrata, senza account): la scheda si abbina via Bluetooth mentre l'app acquisisce lo schermo in modo nativo.
 - **HID USB o Bluetooth (App 1.0.8+, fw v0.2.7+).** Passa nell'app tra USB cablato e Bluetooth senza cavi: gli iPhone Lightning funzionano senza adattatore fotocamera quando la scheda è alimentata esternamente (basato sul lavoro di [@cy41](https://github.com/cy41) in [#94](https://github.com/onehumanbeing/esp32-iphone-agent/pull/94)).
@@ -83,7 +84,7 @@ Quasi tutti gli agenti per iPhone legano il telefono a un Mac con Xcode, modalit
 
 ## Come funziona
 
-È la prima volta? Leggi [controllo IA per iPhone](https://manina.ai/ai-control-iphone) e [come funziona Manina AI](https://manina.ai/how-it-works).
+È la prima volta? Leggi [controllo IA per iPhone](https://manina.ai/ai-control-iphone?ref=github) e [come funziona Manina AI](https://manina.ai/how-it-works?ref=github).
 
 ```text
 iPhone ──Duplicazione schermo (Wi-Fi)──▶ ESP32-S3 (AirPlay, H.264 TCP :7201)
@@ -107,22 +108,24 @@ iPhone ──Duplicazione schermo (Wi-Fi)──▶ ESP32-S3 (AirPlay, H.264 TCP 
 
 | Pezzo | Note |
 |---|---|
-| **Scheda ESP32-S3** | [Seeed Studio XIAO ESP32S3](https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/) base (8 MB di PSRAM; **non** Sense né Plus), ~7 $ ([Amazon](https://amzn.to/3U6QKiz)\* · [dove comprarla](https://manina.ai/docs/hardware)). |
+| **Scheda ESP32-S3** | Consigliata: [Seeed Studio XIAO ESP32S3](https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/) standard con antenna esterna (8 MB di PSRAM; **non** Sense), flash in un clic dal web, ~7 $ ([Seeed Studio](https://www.seeedstudio.com/XIAO-ESP32S3-p-5627.html?sensecap_affiliate=MYRJTXl&referring_service=link)\* · [dove comprarla](https://manina.ai/docs/hardware?ref=github)). Anche la **Plus** funziona, ma il flasher web non la supporta ancora: [flash in locale](#build-from-source). |
 | **Cavo USB-C** | Cavo dati USB-C corto, es. [Anker 60W 1 ft](https://amzn.to/4yvNyvi)\* (o alimentazione USB esterna in modalità Bluetooth). |
 | **iPhone** | iOS 18+ (App Store) o iOS 16.4+ su [TestFlight](https://testflight.apple.com/join/1xQHgJcA) (incl. iPhone 8 / X). USB-C si collega direttamente; Lightning usa la modalità Bluetooth o un Adattatore Fotocamera. |
 | **Modello di visione** | Linea gratuita integrata, [Manina API](https://manina.ai/it?ref=github) o qualsiasi endpoint di visione compatibile con OpenAI. |
 
-<sub>\* Link di affiliazione (Amazon Associate). Note complete su hardware e adattatori: <a href="https://manina.ai/docs/hardware">guida hardware</a> · <a href="https://manina.ai/esp32-iphone-agent-setup">guida di configurazione</a>.</sub>
+<sub>\* Link di affiliazione (Seeed Studio, Amazon Associate): potremmo ricevere una commissione, senza costi aggiuntivi per te. Note complete su hardware e adattatori: <a href="https://manina.ai/docs/hardware?ref=github">guida hardware</a> · <a href="https://manina.ai/esp32-iphone-agent-setup?ref=github">guida di configurazione</a>.</sub>
 
-1. **Fai il flash della scheda** in Chrome/Edge su **[manina.ai/it/install](https://manina.ai/it/install)** via USB (~30 secondi).
+1. **Fai il flash della scheda** in Chrome/Edge su **[manina.ai/it/install](https://manina.ai/it/install?ref=github)** via USB (~30 secondi).
 2. **Installa ESP32 Agent** da **[TestFlight](https://testflight.apple.com/join/1xQHgJcA)**.
 3. **Completa i 4 passi guidati nell'app:** abbina il BLE → Duplica schermo su *ESP32 Agent* → attiva AssistiveTouch (autocalibrato) → scegli la linea IA gratuita o aggiungi una chiave API.
 4. **Avvia un'attività:** scrivi un obiettivo (*"Open Settings and go to Wi-Fi"*) e tocca **Start** (avviabile anche tramite Siri, Comandi Rapidi, widget o Centro di Controllo).
 
+<a id="build-from-source"></a>
+
 <details>
 <summary><b>Schede sperimentali e compilazione di firmware / app iOS dai sorgenti (Xcode e arduino-cli)</b></summary>
 
-- **Schede sperimentali:** **M5Stack StopWatch** (ESP32-S3 a schermo tondo con batteria, solo Bluetooth; flash su [manina.ai/it/install?board=m5stopwatch](https://manina.ai/it/install?board=m5stopwatch), TestFlight 1.0.9+). Documentazione su HID Bluetooth personalizzato e Zectrix Note 4: [docs/bluetooth-hid.md](docs/bluetooth-hid.md) · [docs/note4-bluetooth.md](docs/note4-bluetooth.md).
+- **Schede sperimentali:** **M5Stack StopWatch** (ESP32-S3 a schermo tondo con batteria, solo Bluetooth; flash su [manina.ai/it/install?board=m5stopwatch](https://manina.ai/it/install?board=m5stopwatch&ref=github), TestFlight 1.0.9+). Documentazione su HID Bluetooth personalizzato e Zectrix Note 4: [docs/bluetooth-hid.md](docs/bluetooth-hid.md) · [docs/note4-bluetooth.md](docs/note4-bluetooth.md).
 - **Compilare e fare il flash del firmware dai sorgenti** ([arduino-cli](https://arduino.github.io/arduino-cli/) + core ESP32 3.3.x + `NimBLE-Arduino@2.5.1`; usa sempre `flash.sh` per applicare le dimensioni dei buffer BLE di `nimble_cfg.h`):
   ```bash
   arduino-cli lib install "NimBLE-Arduino@2.5.1"
@@ -140,7 +143,9 @@ iPhone ──Duplicazione schermo (Wi-Fi)──▶ ESP32-S3 (AirPlay, H.264 TCP 
 
 ## Usarlo da un Agente di Codice (MCP e CLI)
 
-Guida un iPhone vero dal computer via Bluetooth o Wi-Fi (`esp32agent net join`) tramite [`esp32agent`](https://manina.ai/docs/cli) (fw scheda v0.2.2+, MCP Registry `io.github.onehumanbeing/esp32agent`, non serve l'app iOS). Guide: [server MCP per iPhone](https://manina.ai/iphone-mcp) · [guida Claude Code](https://manina.ai/claude-code-iphone) · [docs CLI](cli/README.md) · [Skill agente](skills/manina/SKILL.md) · [llms.txt](https://manina.ai/llms.txt) ([completo](https://manina.ai/llms-full.txt)) · <a href="https://glama.ai/mcp/servers/onehumanbeing/esp32-iphone-agent"><img src="https://glama.ai/mcp/servers/onehumanbeing/esp32-iphone-agent/badges/score.svg" alt="Server MCP esp32-iphone-agent su Glama" height="18" align="absmiddle"></a>
+Guida un iPhone vero dal computer via Bluetooth o Wi-Fi (`esp32agent net join`) tramite [`esp32agent`](https://manina.ai/docs/cli?ref=github) (fw scheda v0.2.2+, MCP Registry `io.github.onehumanbeing/esp32agent`, non serve l'app iOS). Guide: [server MCP per iPhone](https://manina.ai/iphone-mcp?ref=github) · [guida Claude Code](https://manina.ai/claude-code-iphone?ref=github) · [docs CLI](cli/README.md) · [Skill agente](skills/manina/SKILL.md) · [llms.txt](https://manina.ai/llms.txt) ([completo](https://manina.ai/llms-full.txt)) · <a href="https://glama.ai/mcp/servers/onehumanbeing/esp32-iphone-agent"><img src="https://glama.ai/mcp/servers/onehumanbeing/esp32-iphone-agent/badges/score.svg" alt="Server MCP esp32-iphone-agent su Glama" height="18" align="absmiddle"></a>
+
+Sempre da noi: [Manina CLI](https://github.com/Manina-AI/manina) guida un iPhone (AirPlay + Bluetooth da un Mac) o un Android (adb) dal terminale con il modello proprietario di Manina; `manina skill install` lo aggiunge a Claude Code e Codex.
 
 ```bash
 # Plugin Claude Code (server MCP + skill)
@@ -174,6 +179,22 @@ hermes plugins install \
 
 </details>
 
+### Caso d'uso: test E2E in linguaggio naturale con Midscene
+
+[Midscene](https://github.com/web-infra-dev/midscene) esegue test `aiAct` / `aiAssert` / `aiQuery` con report di replay passo passo su un iPhone non modificato tramite questa scheda, con [`@midscene/ios-esp32`](https://github.com/web-infra-dev/midscene-test-everything/tree/main/packages/ios-esp32) (adattatore Midscene Connect basato su `esp32agent`). Niente modalità sviluppatore, firma Xcode o WebDriverAgent. Realizzato da [@await-ovo](https://github.com/await-ovo) ([#227](https://github.com/onehumanbeing/esp32-iphone-agent/issues/227)). [Guida completa](https://manina.ai/docs/midscene?ref=github).
+
+```bash
+npx @midscene/ios-esp32   # avvia Midscene Connect su http://127.0.0.1:5820
+```
+
+```ts
+import { agentOverConnectProtocol } from '@midscene/connect';
+
+const agent = await agentOverConnectProtocol({ url: 'http://127.0.0.1:5820' });
+await agent.aiAct('Open Settings and tap General');
+await agent.aiAssert('The General settings page is visible');
+```
+
 ## Architettura, Limiti e Riferimenti
 
 ```text
@@ -185,7 +206,7 @@ harness/    Ciclo devicectl wireless (Mac → app iPhone → OTA scheda → log)
 docs/       Protocollo BLE (ble-protocol.md), export tracce, note schede
 ```
 
-- **Limiti principali:** la sorgente AirPlay deve essere un **iPhone/iPad** (Duplica schermo da macOS non è supportato); il flusso duplicato è `480×1040` fino a 5 fps; iOS nasconde codice di sblocco, Apple Pay e video DRM su AirPlay; tieni il telefono sbloccato in verticale (iPad supporta entrambi gli orientamenti a schermo intero); l'input cinese scrive in pinyin con `Ctrl+Space` (niente emoji). Bloccato? Vedi la [risoluzione dei problemi](https://manina.ai/troubleshooting).
+- **Limiti principali:** la sorgente AirPlay deve essere un **iPhone/iPad** (Duplica schermo da macOS non è supportato); il flusso duplicato è `480×1040` fino a 5 fps; iOS nasconde codice di sblocco, Apple Pay e video DRM su AirPlay; tieni il telefono sbloccato in verticale (iPad supporta entrambi gli orientamenti a schermo intero); l'input cinese scrive in pinyin con `Ctrl+Space` (niente emoji). Bloccato? Vedi la [risoluzione dei problemi](https://manina.ai/troubleshooting?ref=github).
 
 <details>
 <summary><b>Modelli personalizzati, prompt, harness wireless di sviluppo e roadmap</b></summary>
@@ -240,7 +261,7 @@ Se usi `Manina-4B-HD-1.0` nella tua ricerca, cita il nostro [report tecnico (`ar
 ```
 
 - **Uso responsabile:** automatizza solo dispositivi e account che possiedi o che hai il permesso di usare, e tieni il comando di stop a portata di mano.
-- **Contributi e contatti:** le PR puntano a `main` ([CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md); [`release-1.0`](https://github.com/onehumanbeing/esp32-iphone-agent/tree/release-1.0) è archiviato per revisione). Contatti: [support@manina.ai](mailto:support@manina.ai) · [manina.ai](https://manina.ai/it).
+- **Contributi e contatti:** le PR puntano a `main` ([CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md); [`release-1.0`](https://github.com/onehumanbeing/esp32-iphone-agent/tree/release-1.0) è archiviato per revisione). Contatti: [support@manina.ai](mailto:support@manina.ai) · [manina.ai](https://manina.ai/it?ref=github).
 - **Riconoscimenti:** [UxPlay](https://github.com/FDH2/UxPlay) · [NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino) · [M5Unified](https://github.com/m5stack/M5Unified) e [M5GFX](https://github.com/m5stack/M5GFX) · [Arduino ESP32](https://github.com/espressif/arduino-esp32) e [TinyUSB](https://github.com/hathach/tinyusb) · [@cy41](https://github.com/cy41) ([#94](https://github.com/onehumanbeing/esp32-iphone-agent/pull/94)).
 - **Licenza e attribuzione:** [MIT](LICENSE), tranne `hardware/hid_bridge/src/airplay/` ([GPL-3.0](hardware/hid_bridge/src/airplay/LICENSE-GPL.md), quindi i binari firmware collegati sono distribuiti sotto GPL-3.0) e [`skills/`](skills/) ([MIT-0](skills/LICENSE)). **Ci costruisci sopra?** Conserva la [LICENSE](LICENSE) e cita **[ESP32 iPhone Agent by Henry Yuan](https://github.com/onehumanbeing/esp32-iphone-agent)** nel README, nelle demo e nei post ([NOTICE](NOTICE)).
 
