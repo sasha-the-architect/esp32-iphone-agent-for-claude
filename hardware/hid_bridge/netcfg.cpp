@@ -159,8 +159,8 @@ void net_begin() {
   startWifi();
   // The radio share the board starts with, kept with the radio settings (radio_cfg.h): "wifi" unless set otherwise.
   // With "balance" a phone's AirPlay audio starved its mirroring video on a weak Wi-Fi link (-72 to -88 dBm): the
-  // picture stalled for 20 s at a time or stopped, and runs failed; with "wifi" the same runs went through
-  // (2026-12-16, PB5, three runs each way).
+  // picture stalled for 20 s at a time or stopped. With "wifi" it kept coming, though slowly on that link
+  // (2026-12-16, PB5: "balance" failed twice; "wifi" passed twice and once ran out of time without a stall).
   bool coexSet = net_coex(radio_coex());
   wifi_ps_type_t ps = WIFI_PS_NONE;
   esp_wifi_get_ps(&ps);
