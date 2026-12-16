@@ -286,24 +286,32 @@ import UIKit
         extraBody = tested.extraBody
     }
 
-    #if DEBUG
-    /// Apply validated developer input atomically before startup commands or UI requests.
-    /// Omitted credentials always clear the previous key, including on the same host.
-    @discardableResult
-    func importLaunchConfiguration(arguments: [String], environment: [String: String] = [:]) throws -> Bool {
-        guard let config = try ModelLaunchConfiguration.parse(arguments, environment: environment) else { return false }
+    /// A whole model setup from outside the Settings screens, applied at once as the Others provider: the Debug
+    /// launch flags (importLaunchConfiguration) and a fleet dashboard (FleetLink). The values are already validated.
+    /// An empty key clears the previous one, including on the same host.
+    func applyExternalModel(_ config: ExternalModelSetup) {
         selectProvider(.others)
         activeCustomID = nil  // a new custom endpoint, never written over a saved one
         defaults.set(ModelProvider.others.rawValue, forKey: "modelProvider")
         apiKey = ""
         baseURL = config.baseURL
         model = config.model
-        plannerModel = ""
-        actorModel = ""
+        plannerModel = config.plannerModel
+        actorModel = config.actorModel
         tokenParam = "auto"
         extraBody = config.extraBody
         apiKey = config.apiKey
         modelsChanged()  // invalidate lists and connection results even if endpoint/model did not change
+    }
+
+    #if DEBUG
+    /// Apply validated developer input atomically before startup commands or UI requests.
+    /// Omitted credentials always clear the previous key, including on the same host.
+    @discardableResult
+    func importLaunchConfiguration(arguments: [String], environment: [String: String] = [:]) throws -> Bool {
+        guard let config = try ModelLaunchConfiguration.parse(arguments, environment: environment) else { return false }
+        applyExternalModel(ExternalModelSetup(baseURL: config.baseURL, model: config.model, extraBody: config.extraBody,
+                                              apiKey: config.apiKey))
         return true
     }
     #endif
@@ -605,6 +613,17 @@ enum Hotspot {
     static func currentSSID() async -> String? {
         await NEHotspotNetwork.fetchCurrent()?.ssid
     }
+}
+
+/// A model setup given to `Settings.applyExternalModel`: the endpoint, its models (an empty role model = the shared
+/// one), Extra body as JSON object text, and the key ("" = none).
+struct ExternalModelSetup: Equatable {
+    var baseURL: String
+    var model: String
+    var plannerModel = ""
+    var actorModel = ""
+    var extraBody = "{}"
+    var apiKey = ""
 }
 
 /// A saved custom (Others) endpoint configuration.

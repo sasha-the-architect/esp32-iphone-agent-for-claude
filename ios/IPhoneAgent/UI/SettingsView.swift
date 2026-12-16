@@ -146,6 +146,7 @@ struct SettingsView: View {
                     + Text("Before a long run: plug in the iPhone, turn off Low Power Mode, set Auto-Lock to Never, and turn on a Focus so notifications don't cover the screen. Auto-Lock can't be read by the app. Look ahead starts the next model request once the screen is nearly still. It is on by default; a request is thrown away if the screen then changes, and the gesture is checked against a fresh frame before it is sent.")
                 }
                 ListenSection(app: app, audio: app.audio)
+                FleetSection()
                 Section {
                     NavigationLink { DiagnosticsView(app: app, metrics: app.metrics, board: board, feed: app.feed) } label: {
                         SettingsLabel(title: "Diagnostics", symbol: "waveform.path.ecg", color: .green)

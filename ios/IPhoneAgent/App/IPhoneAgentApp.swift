@@ -49,6 +49,7 @@ struct RootView: View {
     @AppStorage(RunShare.askedKey) private var privacyAsked = false
     @State private var consent = false
     @ObservedObject private var callGuide = CallGuide.shared
+    @ObservedObject private var fleet = FleetLink.shared
 
     var body: some View {
         // In the background nothing is on screen, yet every AppModel change (1.5/s in a run) re-ran every tab's
@@ -59,6 +60,15 @@ struct RootView: View {
         }
         .alert(Text(verbatim: app.notice ?? ""), isPresented: Binding(get: { app.notice != nil }, set: { if !$0 { app.notice = nil } })) {
             Button("OK") {}
+        }
+        // iphoneagent://enroll from a dashboard's QR code: never linked without a yes (FleetLink)
+        .alert(Text(verbatim: "Link this iPhone?"),
+               isPresented: Binding(get: { fleet.pending != nil }, set: { if !$0 { fleet.pending = nil } }),
+               presenting: fleet.pending) { offer in
+            Button { fleet.enroll(offer) } label: { Text(verbatim: "Link") }
+            Button(role: .cancel) { fleet.pending = nil } label: { Text(verbatim: "Cancel") }
+        } message: { offer in
+            Text(verbatim: "Link this iPhone to \(offer.host)? The dashboard will set this app's AI model and can read its debug log.")
         }
         .confirmationDialog("Send diagnostics?", isPresented: $app.askDiagnostics, titleVisibility: .visible) {
             Button("Send") { Task { app.notice = await DiagnosticReport.send(app) } }
@@ -124,6 +134,10 @@ struct RootView: View {
             }
             if !url.isFileURL { DebugLog.write("open url: \(url.scheme ?? "?")://\(url.host ?? "")") }
             if HandsyKeyOffer.handle(url) { return }  // iphoneagent://key?k=… from manina.ai
+            if FleetEnrollment.isLink(url) {  // iphoneagent://enroll?url=…&token=… from a fleet dashboard: asks first
+                if !fleet.offer(url) { app.notice = "This link can't link the iPhone to a dashboard: it needs an https address and a valid token." }
+                return
+            }
             if url.scheme == "iphoneagent", url.host == "quick" { app.quickAsk = true; return }  // the island's New Task
             if app.handleDebug(url) { return }  // iphoneagent://run?task=…, calibrate, stop, bench, snap
             // iphoneagent://run/<id> from the Live Activity

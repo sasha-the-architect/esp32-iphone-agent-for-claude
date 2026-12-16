@@ -14,6 +14,10 @@ IA_PRESET_BASE_URL =
 IA_PRESET_MODEL =
 IA_PRESET_KEY =
 
+// A phone of a private fleet run from your own dashboard (ios/FLEET.md): the app skips the App Store update check
+// and leaves board firmware updates to the dashboard. The phone is then linked by a QR code (iphoneagent://enroll).
+// IA_FLEET_BUILD = YES
+
 // Screen Recording on iOS 27+ (needs Xcode 27; see Shared.xcconfig and docs/screen-recording-device-test.md).
 // IA_CAPTURE_BACKGROUND_MODE = screen-capture
 // IA_ENTITLEMENTS = IPhoneAgent/IPhoneAgentScreenCapture.entitlements

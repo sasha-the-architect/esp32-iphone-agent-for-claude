@@ -122,7 +122,8 @@ enum Firmware {
         var found: [(FirmwareRelease, URL)] = []
         var lastError: Error?
         if let data = try? Data(contentsOf: local), let r = signedRelease(data), r.channel == target { found.append((r, local)) }
-        for url in sources(for: target) {
+        // A fleet build (FleetBuild) asks no release site: its dashboard updates the boards. A copy in Documents still counts.
+        for url in (FleetBuild.enabled ? [] : sources(for: target)) {
             do {
                 var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
                 request.setValue("ESP32Agent", forHTTPHeaderField: "User-Agent")

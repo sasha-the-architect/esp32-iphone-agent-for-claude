@@ -69,6 +69,8 @@ struct ModelLaunchConfiguration {
 /// (e.g. `xcrun devicectl device process launch --device <id> <bundle id> -run "Open Clock"`).
 /// Commands that need the board wait up to 30 s for it (and mirroring, for a run) before giving up.
 /// The URL commands exist in Debug builds only: in a release any web page could open them.
+/// `iphoneagent://enroll?url=…&token=…` (a fleet dashboard's QR code) is not one of them: every build takes it, and
+/// asks before it links the phone (FleetLink.swift, RootView).
 extension AppModel {
     /// True when the URL was a debug command (iphoneagent://run/<id> from the Live Activity is not).
     @discardableResult

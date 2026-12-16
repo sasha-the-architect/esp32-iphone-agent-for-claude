@@ -94,6 +94,8 @@ extension BoardTransport {
     var uiWarn: String? {
         didSet { if uiWarn != oldValue { (uiSent, uiWanted) = (nil, uiLast); flushUI() } }
     }
+    /// The last finished run's reason code (StopWatchUI.reasonCode), set before its finished line goes out (`r`).
+    var uiReason: String?
     /// Screen Recording is the screen source (CaptureBackend.onDevice): the StopWatch (`o` 1) shows the screen as
     /// this iPhone's own instead of asking for Wi-Fi and Screen Mirroring. Older firmware skips the key.
     var ownScreen = false {
@@ -278,7 +280,7 @@ extension BoardTransport {
         let room = min(StopWatchUI.maxLine, transport.maxWrite - prefix.utf8.count)
         let elapsed = runTimes.map { Int(max(0, ($0.end ?? clock()).timeIntervalSince($0.start))) }
         guard case let (body, picks)? = StopWatchUI.command(want, max: room, at: clock(), confirm: uiConfirm, elapsed: elapsed,
-                                                               warn: uiWarn, ownScreen: ownScreen)
+                                                               warn: uiWarn, ownScreen: ownScreen, reason: uiReason)
         else { return uiWanted = nil }
         // the same line but for its clock (`z` ticks every second) is not sent again: the 5 s refresh carries the time
         let key = body.replacingOccurrences(of: #","z":\d+"#, with: "", options: .regularExpression)
@@ -451,6 +453,53 @@ enum StopWatchUI {
         var w: String?  // a lost link the user has to fix: mirror, locked, hid
         var z: Int?     // the phone's local time, seconds since 1970 read as UTC: the board sets its clock from it
         var o: Int?     // 1: the phone captures its own screen (Screen Recording); no Wi-Fi or mirroring is needed
+        var r: String?  // a finished run's reason code (reasonCode: ok, stopped, goal_not_reached, ...); left out otherwise
+    }
+
+    /// Why a run ended, as a short stable word for the board (`r`) and whoever reads the board (a fleet dashboard):
+    /// ok, stopped, goal_not_reached, model_unreachable, model_refused (key, quota, content filter), screen_lost
+    /// (mirroring or the screen source), pointer (the board's mouse is not paired, not plugged in or not moving),
+    /// timeout, start_failed, other. Never an error's text.
+    /// modelKind: the last failed model request's `ModelRequestFailure.kind`, when the run's trace has one.
+    /// why: the last step's reason (tells gestures that never reached the iPhone from a screen that did not change).
+    /// A failed start is read from `end.error` (StartupFailure.kind).
+    static func reasonCode(_ end: RunEnd, modelKind: String? = nil, why: String = "") -> String {
+        switch end.reason {
+        case .done: return "ok"
+        case .userStop, .helpStop: return "stopped"
+        case .failErrors, .modelError: return modelReasonCode(modelKind)
+        case .leaseLost: return "model_refused"
+        case .stall: return why == TouchCheck.reason ? "pointer" : "goal_not_reached"
+        case .stepLimit, .modelFail: return "goal_not_reached"
+        case .blindMirroring: return "screen_lost"
+        case .boardLost: return "pointer"
+        case .startFailed: return startReasonCode(end.error)
+        case .appRestart, .other: return "other"
+        }
+    }
+
+    /// A model request's failure kind (ModelRequestFailure.kind, or an LLMError's own kind) as a reason code.
+    static func modelReasonCode(_ kind: String?) -> String {
+        switch kind {
+        case nil, "network", "provider", "http_5xx": return "model_unreachable"
+        case "timeout": return "timeout"
+        case "http_4xx", "http_429", "content_filter", "rate_limit_day", "chatgpt_limit", "chatgpt_signed_out",
+             "handsy_key", "trial_run_ended":
+            return "model_refused"
+        default: return "other"
+        }
+    }
+
+    /// A failed start's kind (StartupFailure.kind) as a reason code; a kind that names no part is start_failed.
+    static func startReasonCode(_ kind: String?) -> String {
+        switch kind {
+        case "cancelled": return "stopped"
+        case "input_elsewhere", "usb_off", "board_lost", "on_screen": return "pointer"
+        case "mirroring_off", "no_frame": return "screen_lost"
+        case "timeout": return "timeout"
+        case "trial_refused", "busy": return "model_refused"
+        default: return "start_failed"
+        }
     }
 
     static func localSeconds(_ time: Date, zone: TimeZone = .current) -> Int {
@@ -478,9 +527,11 @@ enum StopWatchUI {
     }
 
     /// The command line without the request id, at most `max` bytes, and the picks it carries (nil: none).
-    /// Too long: the text gets shorter, then goes, then the picks go.
+    /// Too long: the text gets shorter, then goes, then a finished run's reason code (`reason`, sent as `r` only with
+    /// a finished state) goes, then the picks go.
     static func command(_ want: Want, max: Int = maxLine, at time: Date = Date(), confirm: Bool = false,
-                        elapsed: Int? = nil, warn: String? = nil, ownScreen: Bool = false) -> (String, [UUID]?)? {
+                        elapsed: Int? = nil, warn: String? = nil, ownScreen: Bool = false,
+                        reason: String? = nil) -> (String, [UUID]?)? {
         guard case .show(let state) = want else { return "ui off".utf8.count <= max ? ("ui off", nil) : nil }
         let picks = state.picks.map { Array($0.prefix(maxPicks)) }
         var p = Payload(c: clock(time), m: state.mood.rawValue, p: state.phase.rawValue, s: state.step, l: state.limit,
@@ -490,10 +541,12 @@ enum StopWatchUI {
                         h: confirm && state.phase == .help ? 1 : nil,
                         e: state.phase == .standby && !state.finished ? nil : elapsed, w: warn, z: localSeconds(time),
                         o: ownScreen ? 1 : nil)
+        if state.finished { p.r = reason }  // only the finished run's own line carries its reason code
         while true {
             if let line = line(p), line.utf8.count <= max { return (line, p.k == nil ? nil : picks?.map(\.id)) }
             if let t = p.t, !t.isEmpty { p.t = String(t.dropLast()) }
             else if p.t != nil { p.t = nil }
+            else if p.r != nil { p.r = nil }
             else if p.k != nil { p.k = nil }
             else { return nil }
         }

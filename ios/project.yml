@@ -88,6 +88,8 @@ targets:
         IAPostHogKey: $(IA_POSTHOG_KEY)
         IAPostHogHost: $(IA_POSTHOG_HOST)
         IAStoreBuild: $(IA_STORE_BUILD)
+        # YES in a fleet phone's build (ios/FLEET.md, FleetBuild.swift): read as the text YES / NO, like IAStoreBuild
+        IAFleetBuild: $(IA_FLEET_BUILD)
         # The free line (Trial/): its server, set only in the store build; empty = no free line
         IATrialOrigin: $(IA_TRIAL_ORIGIN)
     settings:

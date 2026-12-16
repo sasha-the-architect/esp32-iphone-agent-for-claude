@@ -35,6 +35,10 @@ IA_POSTHOG_HOST = https:/$()/us.i.posthog.com
 // YES only in fastlane store builds: the AI-service consent sheet before any model request (AIConsent).
 IA_STORE_BUILD = NO
 
+// YES for a phone of a private fleet run from one's own dashboard (ios/FLEET.md): no App Store update check and no
+// firmware updates offered by the app (the dashboard updates the boards). Set it in Local.xcconfig.
+IA_FLEET_BUILD = NO
+
 // The free line's server (Trial/), set by the store build; App Attest is production only there.
 IA_TRIAL_ORIGIN =
 IA_APP_ATTEST_ENV = development

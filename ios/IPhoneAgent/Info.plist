@@ -63,6 +63,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>IAAppGroup</key>
 	<string>group.$(IA_BUNDLE_ID)</string>
+	<key>IAFleetBuild</key>
+	<string>$(IA_FLEET_BUILD)</string>
 	<key>IAPostHogHost</key>
 	<string>$(IA_POSTHOG_HOST)</string>
 	<key>IAPostHogKey</key>

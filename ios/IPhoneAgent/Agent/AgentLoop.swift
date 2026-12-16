@@ -750,7 +750,8 @@ extension Gestures {
         } catch let e as BlindError {
             record(nil, ["action": .str("fail"), "reason": .str(e.reason)])
         } catch {  // e.g. the model itself is unreachable
-            record(nil, ["action": .str("error"), "reason": .str(ModelRequestFailure.message(error))])
+            record(nil, ["action": .str("error"), "kind": .str(ModelRequestFailure.kind(error)),  // kind: fixed words (StopWatchUI.reasonCode)
+                         "reason": .str(ModelRequestFailure.message(error))])
         }
         finish()
     }

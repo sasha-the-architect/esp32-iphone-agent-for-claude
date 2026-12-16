@@ -103,6 +103,8 @@ extension AppModel {
             return mockRun(task)
         }
         guard !Task.isCancelled else { return }
+        await FleetLink.shared.refreshBeforeRun()  // a fleet phone: the dashboard's model settings, waiting at most 2 s
+        guard !Task.isCancelled else { return }
         guard settings.isConfigured else {
             Analytics.capture("run_blocked", ["reason": "model_not_set"])
             blocked(String(localized: "Set up the model in Settings first."))
@@ -360,6 +362,7 @@ extension AppModel {
             end.step = step.rawValue
             if !cancelled { end.error = kind; healthCheck.afterTrouble("start failed: \(kind)") }
             if cancelled { end.by = stopBy ?? "unknown" }
+            board.commands.uiReason = StopWatchUI.reasonCode(end)  // before live.end sends the finished line
             await lease.settle()  // a claim on its way lands first, so the line gets it back now
             Trial.shared.end(end)  // free line
             Analytics.capture("run_ended", runUsage.props.merging([
@@ -448,6 +451,7 @@ extension AppModel {
         paused = false
         runStarted = Date()
         board.commands.runTimes = (runStarted, nil)  // the StopWatch's timer
+        board.commands.uiReason = nil  // the last run's reason code
         runUsage = ModelUsage()
         if !early {
             live.start(task: task, runID: runID, limit: agent.stepLimit(for: task))
@@ -505,6 +509,11 @@ extension AppModel {
         if runEnd.outcome == "stopped" {  // a question's own stop says user or policy; a cancel, where it came from
             runEnd.by = stopBy ?? agent.steps.last(where: { $0["action"]?.str == "stopped" })?["by"]?.str ?? "unknown"
         }
+        // The board's reason code (`r`), before live.end sends the finished line: the last failed model request says
+        // whether the model was unreachable or refused.
+        board.commands.uiReason = StopWatchUI.reasonCode(
+            runEnd, modelKind: agent.steps.last(where: { ["hiccup", "error"].contains($0["action"]?.str ?? "") })?["kind"]?.str,
+            why: agent.steps.last?["reason"]?.str ?? "")
         let plan = endLine(runEnd)  // free line (held while the plan is judged)
         videoSink = nil
         saveVideoFrame(screen.frame)  // the last screen too, however the run ended

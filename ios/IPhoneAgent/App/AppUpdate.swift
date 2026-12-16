@@ -19,12 +19,13 @@ final class AppUpdate: ObservableObject {
         FirmwareVersion(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") ?? FirmwareVersion([0])
     }
 
-    /// Only an App Store install checks: TestFlight and local builds update another way.
+    /// Only an App Store install checks: TestFlight and local builds update another way, and a fleet build
+    /// (FleetBuild) is updated by whoever runs the fleet.
     static var fromStore: Bool {
         #if DEBUG
         return false
         #else
-        return Bundle.main.appStoreReceiptURL?.lastPathComponent == "receipt" && !MockMode.on
+        return !FleetBuild.enabled && Bundle.main.appStoreReceiptURL?.lastPathComponent == "receipt" && !MockMode.on
         #endif
     }
 

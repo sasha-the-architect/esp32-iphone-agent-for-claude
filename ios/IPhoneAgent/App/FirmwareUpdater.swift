@@ -92,6 +92,7 @@ struct FirmwareReminder {
     }
 
     func check() async {
+        guard !FleetBuild.enabled else { return }  // a fleet's boards are updated from its dashboard, not by the app
         guard let target, !checking, !busy else { return }
         checking = true
         checkError = nil
@@ -124,6 +125,7 @@ struct FirmwareReminder {
     /// recording isn't interrupted: Home shows the warning and the gate asks again when it ends.
     /// Demo data does not ask: that board is not flashed. `-mockFirmware 0.2.0` still does (the opt-in).
     func ask() {
+        guard !FleetBuild.enabled else { return }  // not offered in a fleet build, even below the minimum
         guard required, phase == .idle, !presented, !reminder.skipped else { return }
         // A background relaunch (Bluetooth restores the board link) can't show a sheet: ask when the app comes up.
         guard UIApplication.shared.applicationState == .active else { return }

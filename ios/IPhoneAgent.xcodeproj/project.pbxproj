@@ -81,6 +81,7 @@
 		24645B70C28410D8E96A9D92 /* RunRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BBF99F934AC45DB1B8B9324 /* RunRecovery.swift */; };
 		BEE55D8BB09C25E91CFD1A6B /* ScreenCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A592607CFF90ADF58D462FDB /* ScreenCapture.swift */; };
 		25D9ADD6A0554567800F3FD8 /* RemoteLogSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = D42EB6CC4DEB4F529739D68B /* RemoteLogSection.swift */; };
+		495E6E0E7CA6E5C8C132CAA1 /* FleetSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8ACD07EA508C46F78B26291 /* FleetSection.swift */; };
 		2671E23FE56D69B0CEAB4EF6 /* Actions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 458E8069AA8BE0B721C9AD7A /* Actions.swift */; };
 		28166EA554E9D943A62AF961 /* Stores.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35D21F22B2928E33B4036328 /* Stores.swift */; };
 		286D2234D8867675881307B7 /* BoardLogDump.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB11B5F5922F634BEEA3CA38 /* BoardLogDump.swift */; };
@@ -107,6 +108,8 @@
 		39256938584A2E44AF083673 /* CheckpointTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC542D5506F6C9FD180C1CD3 /* CheckpointTests.swift */; };
 		39E078F274D3C33C5C89DFCD /* Scripts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CF9ED710411A6AA1F3F4BE5 /* Scripts.swift */; };
 		3A8EA231A8E341ABA3331AF2 /* RemoteLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65B2AF89768742529495A451 /* RemoteLog.swift */; };
+		2676A54574959DA5675419D3 /* FleetBuild.swift in Sources */ = {isa = PBXBuildFile; fileRef = 391416610F49582AD6630CAD /* FleetBuild.swift */; };
+		AA4337E3CC2155F726DBFBAF /* FleetLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = E323CD0E72DC265C8EE6FB94 /* FleetLink.swift */; };
 		3AB0EE8723788CD2A314DEC9 /* ToolsFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 383D5864324AF3AAAF904AA6 /* ToolsFile.swift */; };
 		3B6ACDC5C9313208B71B3DBF /* FirmwareViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 503EC3A78FFFF188D620D156 /* FirmwareViews.swift */; };
 		3BB9F3756D6C8151472D8DEE /* NetworkForm.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEED5F769F5BADCB3C21CE54 /* NetworkForm.swift */; };
@@ -288,6 +291,7 @@
 		C5AC123BA4AE594991A9A093 /* LinkCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 631717D96356AF58914A22AA /* LinkCheck.swift */; };
 		C72C9B206E69B1F2FA62E567 /* UITreeOCR.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACDE4D6591FBBA14160077E7 /* UITreeOCR.swift */; };
 		C77A7CC8411D4428B27359E2 /* RemoteLogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9389E6F46CC4B27BCA766BB /* RemoteLogTests.swift */; };
+		0B53EF1A85C22EECFAE22E3B /* FleetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CBEB18357763415E889C211 /* FleetTests.swift */; };
 		CDED8BE062846ACCCC32B80F /* Firmware.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3F73FBA51B3C953AECABE20 /* Firmware.swift */; };
 		CE7F2614189EEA971E33548A /* DiagnosticReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7838BB026F2915CEF91C8041 /* DiagnosticReport.swift */; };
 		CED032EC090264C33AD7D1D1 /* Prompts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B2B975DEE7BC511DC51441F /* Prompts.swift */; };
@@ -619,6 +623,8 @@
 		65736EFE5D5C4AF40EDC5F92 /* AutoCalibrator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoCalibrator.swift; sourceTree = "<group>"; };
 		69DD9200E3288B0BD2B9937C /* HealthCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthCheck.swift; sourceTree = "<group>"; };
 		65B2AF89768742529495A451 /* RemoteLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteLog.swift; sourceTree = "<group>"; };
+		391416610F49582AD6630CAD /* FleetBuild.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FleetBuild.swift; sourceTree = "<group>"; };
+		E323CD0E72DC265C8EE6FB94 /* FleetLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FleetLink.swift; sourceTree = "<group>"; };
 		66775702F3D5024498E9475B /* BackgroundProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundProbe.swift; sourceTree = "<group>"; };
 		C7F1E5000000000000000070 /* MainLag.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainLag.swift; sourceTree = "<group>"; };
 		A11C0FFEE0D1252611250004 /* PhoneLoad.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneLoad.swift; sourceTree = "<group>"; };
@@ -708,6 +714,7 @@
 		C7F1E5A16A0000000000A003 /* Compat16.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Compat16.swift; sourceTree = "<group>"; };
 		C7F1E5A16A0000000000A006 /* WidgetCompat16.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetCompat16.swift; sourceTree = "<group>"; };
 		A9389E6F46CC4B27BCA766BB /* RemoteLogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteLogTests.swift; sourceTree = "<group>"; };
+		7CBEB18357763415E889C211 /* FleetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FleetTests.swift; sourceTree = "<group>"; };
 		AA04712864CA08DA02B08369 /* ShareTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareTests.swift; sourceTree = "<group>"; };
 		ACDE4D6591FBBA14160077E7 /* UITreeOCR.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITreeOCR.swift; sourceTree = "<group>"; };
 		ADFBFF990EF574958CAC841D /* PointerRecalibration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PointerRecalibration.swift; sourceTree = "<group>"; };
@@ -756,6 +763,7 @@
 		C7F1E5000000000000000039 /* AssistiveTouchGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistiveTouchGuard.swift; sourceTree = "<group>"; };
 		D35C20CD7175654BA4291DEE /* RecordingControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingControls.swift; sourceTree = "<group>"; };
 		D42EB6CC4DEB4F529739D68B /* RemoteLogSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteLogSection.swift; sourceTree = "<group>"; };
+		E8ACD07EA508C46F78B26291 /* FleetSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FleetSection.swift; sourceTree = "<group>"; };
 		D69B04CFAFBE69DC6F202672 /* AgentLoop+Progress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AgentLoop+Progress.swift"; sourceTree = "<group>"; };
 		D6A82DAF482C7BCF931B13AD /* CallSetupSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CallSetupSheet.swift; sourceTree = "<group>"; };
 		D8A02583BE955659071F3172 /* ModelProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelProvider.swift; sourceTree = "<group>"; };
@@ -1078,6 +1086,7 @@
 				E4B0E258DD4494C631F0E77A /* TrialTests.swift */,
 				A7E10C2B5D3F4E6A9B8C0D14 /* GatewayRegionTests.swift */,
 				A9389E6F46CC4B27BCA766BB /* RemoteLogTests.swift */,
+				7CBEB18357763415E889C211 /* FleetTests.swift */,
 				9E49E4897714D436F985C230 /* UITreeTests.swift */,
 				E1E0E5000000000000000A04 /* ElementsReportTests.swift */,
 				BC542D5506F6C9FD180C1CD3 /* CheckpointTests.swift */,
@@ -1190,6 +1199,7 @@
 				C9AA4AD10964BF7D3CF159DC /* RecordSheet.swift */,
 				B1467515C688880A8A57AD8A /* ResultCard.swift */,
 				D42EB6CC4DEB4F529739D68B /* RemoteLogSection.swift */,
+				E8ACD07EA508C46F78B26291 /* FleetSection.swift */,
 				915FC0D291F09BE0A0439D9C /* RunsView.swift */,
 				DE62DFCF20AF38CCC273FB57 /* RunViewAnnotations.swift */,
 				CDEC662BD901F01994E23515 /* ScriptSection.swift */,
@@ -1321,6 +1331,8 @@
 				CA7C9A000000000000000001 /* ChatGPTAuth.swift */,
 				4D9FABC284798F9949C1A8EF /* LogUploader.swift */,
 				65B2AF89768742529495A451 /* RemoteLog.swift */,
+				391416610F49582AD6630CAD /* FleetBuild.swift */,
+				E323CD0E72DC265C8EE6FB94 /* FleetLink.swift */,
 				6D53A3E75E88C119A79A2754 /* MemoryStore.swift */,
 				A11E0F11E000000000000001 /* AgentFiles.swift */,
 				1B9E0F11E000000000000001 /* InputProbe.swift */,
@@ -1702,6 +1714,7 @@
 				E45965E6B985C29D7DDC83BB /* TrialTests.swift in Sources */,
 				A7E10C2B5D3F4E6A9B8C0D13 /* GatewayRegionTests.swift in Sources */,
 				C77A7CC8411D4428B27359E2 /* RemoteLogTests.swift in Sources */,
+				0B53EF1A85C22EECFAE22E3B /* FleetTests.swift in Sources */,
 				90690C50BC27D749B19F7BA7 /* UITreeTests.swift in Sources */,
 				E1E0E5000000000000000A03 /* ElementsReportTests.swift in Sources */,
 				39256938584A2E44AF083673 /* CheckpointTests.swift in Sources */,
@@ -1863,6 +1876,8 @@
 				9A60A20D4176CF1876E42910 /* LocalNetworkPermission.swift in Sources */,
 				F2FFDB2986493F65EB6A9738 /* LogUploader.swift in Sources */,
 				3A8EA231A8E341ABA3331AF2 /* RemoteLog.swift in Sources */,
+				2676A54574959DA5675419D3 /* FleetBuild.swift in Sources */,
+				AA4337E3CC2155F726DBFBAF /* FleetLink.swift in Sources */,
 				6F512EE7C8474BE077416F46 /* MemoryStore.swift in Sources */,
 				FBF6EC7B8825C2E162524CFA /* MemoryView.swift in Sources */,
 				A11E0F11E000000000000002 /* AgentFiles.swift in Sources */,
@@ -1944,6 +1959,7 @@
 				77D73D34EA12041059588195 /* ActionCache.swift in Sources */,
 				58C479C02501E3E4F2F34A17 /* ResultCard.swift in Sources */,
 				25D9ADD6A0554567800F3FD8 /* RemoteLogSection.swift in Sources */,
+				495E6E0E7CA6E5C8C132CAA1 /* FleetSection.swift in Sources */,
 				2A48924EF6EF7A39D5A05E21 /* ReviewMedia.swift in Sources */,
 				87BA6110B7AD061157A0995C /* ReviewModel.swift in Sources */,
 				7A0635EEEE8295BBA54B9DD9 /* ReviewSheets.swift in Sources */,

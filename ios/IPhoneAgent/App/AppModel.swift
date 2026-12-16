@@ -248,6 +248,8 @@ import UIKit
         startHarnessLink()
         #endif
         startRemoteLog()  // off (no network) until an endpoint and token are set: RemoteLog.swift
+        // off (no network) until the phone is linked to a dashboard: FleetLink.swift
+        FleetLink.shared.start(settings: settings) { [weak self] in self?.agent.running == true || self?.startingAgent == true }
         settingsSink = settings.$configurationRevision.dropFirst().sink { [weak self] _ in
             self?.modelOK = nil
             self?.modelError = nil
