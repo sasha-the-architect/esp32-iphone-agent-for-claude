@@ -217,6 +217,12 @@ int sw_parse(const char *arg, sw_ui *u) {
       u->local = v >= 1e9 && v < 1e11 ? (int64_t)v : 0;  // 2001 to 5138: anything else is not a clock
     } else if (!strcmp(key, "w") && *r.p == '"') {
       ok = str(&r, u->warn, sizeof u->warn);
+    } else if (!strcmp(key, "r") && *r.p == '"') {
+      char v[SW_REASON_MAX + 9];  // longer than a code: a cut one is not taken for a shorter code
+      ok = str(&r, v, sizeof v);
+      size_t len = strlen(v), good = 0;
+      while (good < len && ((v[good] >= 'a' && v[good] <= 'z') || v[good] == '_')) good++;
+      if (ok && len && len <= SW_REASON_MAX && good == len) memcpy(u->reason, v, len + 1);
     } else if (!strcmp(key, "k")) {
       ok = picks(&r, u);
     } else if (!strcmp(key, "h")) {

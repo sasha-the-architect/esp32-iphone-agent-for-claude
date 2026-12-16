@@ -58,7 +58,7 @@ size_t fleet_json_str(char *out, size_t n, const char *s) {
 
 // ---- from the app ----
 
-static void item_done(fleet *f, uint32_t now, bool ok, const char *error);
+static void item_done(fleet *f, uint32_t now, bool ok, const char *error, const char *reason);
 
 void fleet_link(fleet *f, bool app, bool hid, uint32_t now) {
   (void)now;
@@ -82,7 +82,7 @@ bool fleet_ui_line(fleet *f, const char *arg, uint32_t now) {
   if (r == SW_PARSE_BAD) return false;
   sw_apply(&f->sw, &u, r == SW_PARSE_OFF, now);
   if (r == SW_PARSE_OFF) {
-    if (f->state == FLEET_STARTING || f->state == FLEET_RUNNING) item_done(f, now, false, "the app stopped reporting the run (ui off)");
+    if (f->state == FLEET_STARTING || f->state == FLEET_RUNNING) item_done(f, now, false, "the app stopped reporting the run (ui off)", "other");
     return true;
   }
   bool run = u.phase != SW_STANDBY || u.finished;
@@ -109,9 +109,11 @@ bool fleet_ui_line(fleet *f, const char *arg, uint32_t now) {
     // done success, failed failure, stopped idle. A run stopped on the phone (its Stop, the StopWatch gesture, a
     // cancelled start: "Stopped") is not a success: the intent did not do its work. Its text is the last step's, so
     // the error is ours. A failure's text is the app's own reason (the failed step's words, or the start's error).
-    if (u.mood == SW_FAILURE) item_done(f, now, false, u.text[0] ? u.text : "the app reported the task failed");
-    else if (u.mood == SW_IDLE) item_done(f, now, false, "stopped on the phone");
-    else item_done(f, now, true, NULL);
+    // The reason code is the app's (`r`) when it sent one; "ok" is not a reason for a run that did not end ok.
+    const char *code = u.reason[0] && strcmp(u.reason, "ok") ? u.reason : NULL;
+    if (u.mood == SW_FAILURE) item_done(f, now, false, u.text[0] ? u.text : "the app reported the task failed", code ? code : "other");
+    else if (u.mood == SW_IDLE) item_done(f, now, false, "stopped on the phone", code ? code : "stopped");
+    else item_done(f, now, true, NULL, NULL);
   }
   return true;
 }
@@ -324,11 +326,12 @@ void fleet_cancel(fleet *f) {
 }
 
 // The current intent is over: on to the next one, or the job ends.
-static void item_done(fleet *f, uint32_t now, bool ok, const char *error) {
+static void item_done(fleet *f, uint32_t now, bool ok, const char *error, const char *reason) {
   fleet_item *it = cur(f);
   if (it->state == FLEET_ITEM_RUNNING && !it->seconds) it->seconds = (now - it->started_at) / 1000;
   it->state = ok ? FLEET_OK : FLEET_FAILED;
   if (error) copy(it->error, sizeof it->error, error);
+  copy(it->reason, sizeof it->reason, ok ? "" : reason && *reason ? reason : "other");
   f->report = true;
   bool stop = !ok && f->stop_on_failure;
   if (f->cur + 1 < f->n && !stop) {
@@ -345,13 +348,14 @@ static void item_done(fleet *f, uint32_t now, bool ok, const char *error) {
   f->at = now;
 }
 
-static void end_all(fleet *f, uint32_t now, const char *why) {
+static void end_all(fleet *f, uint32_t now, const char *why, const char *reason) {
   // Everything left fails or is skipped with one reason (cancelled, the app gone).
   for (int i = f->cur; i < f->n; i++) {
     fleet_item *it = &f->items[i];
     if (it->state == FLEET_ITEM_RUNNING && !it->seconds) it->seconds = (now - it->started_at) / 1000;
     it->state = i == f->cur ? FLEET_FAILED : FLEET_SKIPPED;
     copy(it->error, sizeof it->error, why);
+    copy(it->reason, sizeof it->reason, reason);
   }
   f->state = FLEET_DONE;
   f->report = true;
@@ -381,22 +385,22 @@ bool fleet_tick(fleet *f, uint32_t now, char *out, size_t n) {
   }
   bool running = f->state == FLEET_STARTING || f->state == FLEET_RUNNING;
   if (f->cancel) {
-    end_all(f, now, "cancelled from the dashboard");
+    end_all(f, now, "cancelled from the dashboard", "cancelled");
     return running ? say(out, n, "btn stop") : false;
   }
   if (!f->app) {
-    end_all(f, now, "the iOS app's Bluetooth link to the board dropped");
+    end_all(f, now, "the iOS app's Bluetooth link to the board dropped", "other");
     return false;
   }
   fleet_item *it = cur(f);
   char why[FLEET_ERR_MAX + 1];
   switch (f->state) {
     case FLEET_WAIT_IDLE: {
-      if (!f->hid) { item_done(f, now, false, "the phone's Bluetooth pointer is not connected"); return false; }
+      if (!f->hid) { item_done(f, now, false, "the phone's Bluetooth pointer is not connected", "other"); return false; }
       if (f->cur > 0 && !after(now, f->at, FLEET_GAP_MS)) return false;
       if (!sw_alive(&f->sw, now) || sw_running(&f->sw, now)) {
         if (after(now, f->at, FLEET_IDLE_WAIT_MS))
-          item_done(f, now, false, sw_alive(&f->sw, now) ? "the phone stayed busy with another task" : "the iOS app sends no run state");
+          item_done(f, now, false, sw_alive(&f->sw, now) ? "the phone stayed busy with another task" : "the iOS app sends no run state", "other");
         return false;
       }
       int i = fleet_find_pick(f, it->name);
@@ -405,7 +409,7 @@ bool fleet_tick(fleet *f, uint32_t now, char *out, size_t n) {
                          "'%s' is not among the app's quick intents (its 5 newest):", it->name);
         for (int k = 0; i == -1 && k < f->sw.ui.npicks && o < (int)sizeof why; k++)
           o += snprintf(why + o, sizeof why - o, "%s '%s'", k ? "," : "", f->sw.ui.picks[k]);
-        item_done(f, now, false, why);
+        item_done(f, now, false, why, i == -1 ? "not_offered" : "other");
         return false;
       }
       f->state = FLEET_STARTING;
@@ -416,15 +420,15 @@ bool fleet_tick(fleet *f, uint32_t now, char *out, size_t n) {
     case FLEET_STARTING:
       if (after(now, f->at, FLEET_START_MS))
         item_done(f, now, false, "the app did not start it (it needs Screen Mirroring, a calibrated pointer and an AI "
-                                 "model set up, and nothing else running)");
+                                 "model set up, and nothing else running)", "other");
       return false;
     case FLEET_RUNNING:
       if (after(now, it->started_at, f->timeout_ms)) {
         snprintf(why, sizeof why, "timed out after %lu s", (unsigned long)(f->timeout_ms / 1000));
-        item_done(f, now, false, why);
+        item_done(f, now, false, why, "timeout");
         return say(out, n, "btn stop");
       }
-      if (!sw_alive(&f->sw, now)) item_done(f, now, false, "the app stopped sending updates (closed, or suspended by iOS)");
+      if (!sw_alive(&f->sw, now)) item_done(f, now, false, "the app stopped sending updates (closed, or suspended by iOS)", "other");
       return false;
   }
   return false;
@@ -555,6 +559,11 @@ static size_t items_json(const fleet *f, uint32_t now, char *out, size_t n, size
     if (it->error[0]) {
       o = put(out, n, o, ",\"error\":");
       o = put_str(out, n, o, it->error);
+    }
+    if (it->reason[0] && it->state != FLEET_OK) {  // [a-z_] only (sw_parse, or the board's own): no escaping needed
+      o = put(out, n, o, ",\"reason\":\"");
+      o = put(out, n, o, it->reason);
+      o = put(out, n, o, "\"");
     }
     o = put(out, n, o, "}");
   }

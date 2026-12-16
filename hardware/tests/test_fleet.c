@@ -434,6 +434,123 @@ static void test_failure_text_and_stop(void) {
   cJSON_Delete(r);
 }
 
+// A final report's first intent has this reason code ("": none).
+static void check_reason(fleet *f, uint32_t at, const char *want) {
+  char st[16], res[4096];
+  cJSON *r = final_report(f, at, st, sizeof st, res, sizeof res);
+  const cJSON *it = cJSON_GetArrayItem(cJSON_GetObjectItem(r, "intents"), 0);
+  if (strcmp(str_of(it, "reason"), want)) printf("reason '%s', wanted '%s'\n", str_of(it, "reason"), want);
+  CHECK(!strcmp(str_of(it, "reason"), want));
+  CHECK(*want ? strcmp(st, "success") != 0 : !cJSON_GetObjectItem(it, "reason"));
+  cJSON_Delete(r);
+}
+
+// Why an intent did not end ok, as a code: the app's own (`ui` r), else the board's.
+static void test_reason(void) {
+  fleet f;
+  fleet_cmd c;
+  sw_ui u;
+  char line[48], st[16], res[4096], err[160];
+  // The parser: only [a-z_] up to 23 bytes is a code.
+  CHECK(sw_parse("{\"f\":true,\"r\":\"model_unreachable\"}", &u) == SW_PARSE_UI && !strcmp(u.reason, "model_unreachable"));
+  CHECK(sw_parse("{\"r\":\"Model Refused\",\"t\":\"x\"}", &u) == SW_PARSE_UI && !u.reason[0] && !strcmp(u.text, "x"));
+  CHECK(sw_parse("{\"r\":\"a\\\"b\"}", &u) == SW_PARSE_UI && !u.reason[0]);
+  CHECK(sw_parse("{\"r\":\"abcdefghijklmnopqrstuvwxyz\"}", &u) == SW_PARSE_UI && !u.reason[0]);  // too long, not cut
+  CHECK(sw_parse("{\"r\":\"abcdefghijklmnopqrstuvw\"}", &u) == SW_PARSE_UI && strlen(u.reason) == 23);
+  CHECK(sw_parse("{\"r\":7,\"s\":3}", &u) == SW_PARSE_UI && !u.reason[0] && u.step == 3);
+  CHECK(sw_parse("{\"r\":\"\"}", &u) == SW_PARSE_UI && !u.reason[0]);
+
+  // The app's code reaches the result, next to its text.
+  running(&f, "r1");
+  fleet_ui_line(&f, "{\"m\":\"failure\",\"p\":\"standby\",\"f\":true,\"e\":5,\"t\":\"Failed: no answer\","
+                    "\"r\":\"model_unreachable\"}", 5000);
+  CHECK(!strcmp(f.items[0].error, "Failed: no answer"));
+  check_reason(&f, 5000, "model_unreachable");
+  // An invalid code is ignored: the failure is `other`.
+  running(&f, "r2");
+  fleet_ui_line(&f, "{\"m\":\"failure\",\"p\":\"standby\",\"f\":true,\"r\":\"<b>Bad Code</b>\"}", 5000);
+  check_reason(&f, 5000, "other");
+  running(&f, "r3");  // an app before `r`
+  fleet_ui_line(&f, FAIL, 5000);
+  check_reason(&f, 5000, "other");
+  running(&f, "r4");  // "ok" does not go with a failure
+  fleet_ui_line(&f, "{\"m\":\"failure\",\"p\":\"standby\",\"f\":true,\"r\":\"ok\"}", 5000);
+  check_reason(&f, 5000, "other");
+  // A run that ended ok has no reason, whatever the app says.
+  running(&f, "r5");
+  fleet_ui_line(&f, "{\"m\":\"success\",\"p\":\"standby\",\"f\":true,\"r\":\"ok\"}", 5000);
+  check_reason(&f, 5000, "");
+  running(&f, "r6");
+  fleet_ui_line(&f, DONE, 5000);
+  check_reason(&f, 5000, "");
+  // Stopped on the phone: the board's `stopped` without a code, the app's with one.
+  running(&f, "r7");
+  fleet_ui_line(&f, "{\"m\":\"idle\",\"p\":\"standby\",\"f\":true,\"t\":\"Stopped\"}", 5000);
+  check_reason(&f, 5000, "stopped");
+  running(&f, "r8");
+  fleet_ui_line(&f, "{\"m\":\"idle\",\"p\":\"standby\",\"f\":true,\"r\":\"screen_lost\"}", 5000);
+  check_reason(&f, 5000, "screen_lost");
+
+  // The board's own timeout.
+  ready(&f, 0);
+  cmd(&c, "{\"id\":\"r9\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"Morning feed\",\"timeout_s\":60}}");
+  fleet_start(&f, &c, 0, err, sizeof err);
+  fleet_tick(&f, 0, line, sizeof line);
+  for (uint32_t t = 1000; t <= 61000; t += 5000) fleet_ui_line(&f, RUN, t);
+  CHECK(fleet_tick(&f, 61000, line, sizeof line) && !strcmp(line, "btn stop"));
+  check_reason(&f, 61000, "timeout");
+  // The app never started it: not a code of its own.
+  ready(&f, 0);
+  fleet_start(&f, &c, 0, err, sizeof err);
+  fleet_tick(&f, 0, line, sizeof line);
+  for (uint32_t t = 4000; t <= FLEET_START_MS; t += 4000) fleet_ui_line(&f, IDLE, t);
+  fleet_tick(&f, FLEET_START_MS, line, sizeof line);
+  check_reason(&f, FLEET_START_MS, "other");
+  // Not among the app's picks.
+  ready(&f, 0);
+  cmd(&c, "{\"id\":\"r10\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"Nope\"}}");
+  fleet_start(&f, &c, 0, err, sizeof err);
+  CHECK(!fleet_tick(&f, 0, line, sizeof line));
+  check_reason(&f, 0, "not_offered");
+  // Cancelled from the dashboard: the running one and the ones it never got to.
+  ready(&f, 0);
+  cmd(&c, "{\"id\":\"r11\",\"command_type\":\"run_intents\",\"payload\":{\"names\":[\"Morning feed\",\"Post draft\"]}}");
+  fleet_start(&f, &c, 0, err, sizeof err);
+  fleet_tick(&f, 0, line, sizeof line);
+  fleet_ui_line(&f, RUN, 100);
+  fleet_cancel(&f);
+  CHECK(fleet_tick(&f, 200, line, sizeof line) && !strcmp(line, "btn stop"));
+  CHECK(fleet_take_report(&f, 200, st, sizeof st, res, sizeof res) && !strcmp(st, "failed"));
+  cJSON *r = cJSON_Parse(res);
+  CHECK(r != NULL);
+  const cJSON *its = cJSON_GetObjectItem(r, "intents");
+  CHECK(!strcmp(str_of(cJSON_GetArrayItem(its, 0), "reason"), "cancelled"));
+  CHECK(!strcmp(str_of(cJSON_GetArrayItem(its, 1), "reason"), "cancelled"));
+  cJSON_Delete(r);
+  // Skipped after a failure: the failed one has the reason, the skipped one none.
+  ready(&f, 0);
+  cmd(&c, "{\"id\":\"r12\",\"command_type\":\"run_intents\",\"payload\":{\"names\":[\"Nope\",\"Post draft\"]}}");
+  fleet_start(&f, &c, 0, err, sizeof err);
+  fleet_tick(&f, 0, line, sizeof line);
+  r = final_report(&f, 0, st, sizeof st, res, sizeof res);
+  its = cJSON_GetObjectItem(r, "intents");
+  CHECK(!strcmp(str_of(cJSON_GetArrayItem(its, 0), "reason"), "not_offered"));
+  CHECK(!strcmp(str_of(cJSON_GetArrayItem(its, 1), "status"), "skipped") && !cJSON_GetObjectItem(cJSON_GetArrayItem(its, 1), "reason"));
+  cJSON_Delete(r);
+  // Eight failed intents with the longest errors and codes still make a whole result within 4 KB.
+  ready(&f, 0);
+  cmd(&c, "{\"id\":\"r13\",\"command_type\":\"run_intents\",\"payload\":{\"names\":[\"A1\",\"A2\",\"A3\",\"A4\",\"A5\",\"A6\",\"A7\",\"A8\"],\"stop_on_failure\":false}}");
+  fleet_start(&f, &c, 0, err, sizeof err);
+  for (uint32_t t = 0; fleet_busy(&f) && t < 60000 && f.state != FLEET_ANSWER; t += 1000) {
+    fleet_ui_line(&f, IDLE, t);
+    fleet_tick(&f, t, line, sizeof line);
+  }
+  r = final_report(&f, 60000, st, sizeof st, res, sizeof res);
+  its = cJSON_GetObjectItem(r, "intents");
+  CHECK(cJSON_GetArraySize(its) == 8 && !strcmp(str_of(cJSON_GetArrayItem(its, 7), "reason"), "not_offered"));
+  cJSON_Delete(r);
+}
+
 // The heartbeat's run says where the app is: step, limit, phase, its words, a warning.
 static void test_progress(void) {
   fleet f;
@@ -577,6 +694,7 @@ int main(void) {
   test_console();
   test_console_wait();
   test_failure_text_and_stop();
+  test_reason();
   test_progress();
   test_log_ring();
   if (fails) { printf("%d fleet checks failed\n", fails); return 1; }

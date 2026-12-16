@@ -141,7 +141,7 @@ at the limit the board sends `btn stop` and the intent fails.
 Result:
 ```json
 {"intents":[{"name":"Post draft","status":"failed","seconds":37,"help":false,"step":7,"limit":20,
-             "error":"Failed: the Post button never showed"}],
+             "error":"Failed: the Post button never showed","reason":"goal_not_reached"}],
  "answer":"…","error":"<first failure, if any>","log":"<the app's log tail, failed runs only>"}
 ```
 Item `status`: `pending`, `running`, `ok`, `failed`, `skipped`. `help` is true when the run asked for someone at the
@@ -156,6 +156,18 @@ phone (a code, a payment confirm); the run keeps waiting until it is answered or
 - **A run stopped on the phone** (Stop in the app or the island, a cancelled start) ends `failed` with the error
   `stopped on the phone`. The app's finish line has mood `idle` for it (`success` for a done run, `failure` for a
   failed one); before v11 the board took it for a success.
+- `reason` (an intent that did not end ok; an `ok` intent has none): why, as a short stable code of `[a-z_]`, next
+  to the `error` text. For a dashboard to put in plain words and to count; the text stays for the detail.
+  - The app's own, from its finish line (`ui` `r`; an app that sends none, or anything that is not a code, counts
+    as none): `stopped`, `goal_not_reached`, `model_unreachable`, `model_refused` (key, quota, content filter),
+    `screen_lost` (Screen Mirroring or the screen source), `pointer` (the board's mouse is not paired or not
+    moving), `timeout` (a model request), `start_failed`, `other`.
+  - The board's: `timeout` (the intent's `timeout_s`), `stopped` (stopped on the phone and the app sent no code),
+    `not_offered` (the name is not among the app's quick intents), `cancelled` (from the dashboard: the running
+    intent and those it never got to), `other` (everything else: a failed run without a code, the app did not start
+    it or went quiet, its link dropped, the pointer is not connected, the phone stayed busy, two intents of one
+    name).
+  - An intent skipped after an earlier failure has no `reason` (the failed one before it has).
 - `log` (failed runs only): the newest lines of the app's debug log during the command, one per line (`\n` after
   each). The board keeps the newest 2 KB of the app's `log` lines (each cut to 240 bytes) from the command's start
   to its last report and nothing otherwise; the result takes as many whole lines from the end as fit its 4 KB.

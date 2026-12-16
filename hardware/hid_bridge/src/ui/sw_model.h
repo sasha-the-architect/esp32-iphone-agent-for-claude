@@ -13,7 +13,7 @@ extern "C" {
 enum sw_mood { SW_SLEEPING, SW_IDLE, SW_LISTENING, SW_THINKING, SW_ACTING, SW_SUCCESS, SW_FAILURE, SW_DIZZY,
                SW_CONTENT, SW_WINK };
 enum sw_phase { SW_RUNNING, SW_HELP, SW_COUNTDOWN, SW_RECORDING, SW_PAUSED, SW_RESUMING, SW_STANDBY };
-enum { SW_TEXT_MAX = 80, SW_PICK_MAX = 24, SW_PICKS = 5 };
+enum { SW_TEXT_MAX = 80, SW_PICK_MAX = 24, SW_PICKS = 5, SW_REASON_MAX = 23 };
 
 typedef struct {
   uint8_t mood, phase;
@@ -25,6 +25,8 @@ typedef struct {
   float look_x, look_y;              // where the eyes look, -1...1 (the island's lookX / lookY)
   bool voice;                        // `v` 1: the app takes voice (hold yellow to talk)
   bool confirm;                      // `h` 1: the help is a confirm (pay, delete): blue skips the step
+  char reason[SW_REASON_MAX + 1];    // `r`: a finished run's reason code (ok, stopped, model_unreachable, ...), only
+                                     // [a-z_]; "": not sent or not a code. For the fleet result, the screen ignores it
   char warn[8];                      // `w`: a lost link the user has to fix (sw_warn.h), "": none
   int64_t local;                     // `z`: the phone's local time, seconds since 1970 read as UTC (0: not sent)
   bool own_screen;                   // `o` 1: the phone records its own screen (iOS 27+): no Wi-Fi or mirroring needed

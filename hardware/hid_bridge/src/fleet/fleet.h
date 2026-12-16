@@ -54,6 +54,10 @@ typedef struct {
   bool help;                   // the run asked for help on the phone at some point
   int32_t step, limit;         // the app's `ui` s / l: how far the run got (0 0: never said)
   char error[FLEET_ERR_MAX + 1];
+  // Why it did not end ok, as a code for the dashboard ("reason"): the app's own (`ui` r: stopped, goal_not_reached,
+  // model_unreachable, model_refused, screen_lost, pointer, timeout, start_failed, other) or the board's (timeout,
+  // stopped, not_offered, cancelled, other). "": it ended ok, has not ended, or was skipped after a failure.
+  char reason[SW_REASON_MAX + 1];
 } fleet_item;
 
 // A command from the server, parsed (fleet_parse_command).
