@@ -157,7 +157,11 @@ void net_begin() {
   lan_set_station(mode == "sta");
   lan_set_owner(mode == "sta" ? prefs.getUInt("lan_owner", 0) : 0);
   startWifi();
-  bool coexSet = net_coex("balance");
+  // The radio share the board starts with, kept with the radio settings (radio_cfg.h): "wifi" unless set otherwise.
+  // With "balance" a phone's AirPlay audio starved its mirroring video on a weak Wi-Fi link (-72 to -88 dBm): the
+  // picture stalled for 20 s at a time or stopped, and runs failed; with "wifi" the same runs went through
+  // (2026-12-16, PB5, three runs each way).
+  bool coexSet = net_coex(radio_coex());
   wifi_ps_type_t ps = WIFI_PS_NONE;
   esp_wifi_get_ps(&ps);
   // Wi-Fi and BLE share one radio: what it is told at boot (esp_coex_preference_set is deprecated in IDF 5 and

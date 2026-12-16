@@ -547,7 +547,7 @@ String board(const String &line, const String &id, char who) {
     if (n < 1 || a < 8 || a > 84 || esp_wifi_set_max_tx_power(a) != ESP_OK) return "err usage: txpower 8-84";
     return "ok";
   }
-  if (cmd == "coex") {  // A/B knob, not stored: every boot starts at balance
+  if (cmd == "coex") {  // A/B knob, not stored: every boot starts at the radio settings' share (`radio`, "wifi")
     if (arg.length() && !net_coex(arg)) return "err usage: coex bt|balance|wifi";
     return String("ok ") + net_coex_mode();
   }
