@@ -511,9 +511,9 @@ extension AppModel {
         }
         // The board's reason code (`r`), before live.end sends the finished line: the last failed model request says
         // whether the model was unreachable or refused.
-        board.commands.uiReason = StopWatchUI.reasonCode(
-            runEnd, modelKind: agent.steps.last(where: { ["hiccup", "error"].contains($0["action"]?.str ?? "") })?["kind"]?.str,
-            why: agent.steps.last?["reason"]?.str ?? "")
+        let failedRequest = agent.steps.last(where: { $0["action"]?.str == "hiccup" || $0["action"]?.str == "error" })
+        let lastWhy: String = agent.steps.last?["reason"]?.str ?? ""
+        board.commands.uiReason = StopWatchUI.reasonCode(runEnd, modelKind: failedRequest?["kind"]?.str, why: lastWhy)
         let plan = endLine(runEnd)  // free line (held while the plan is judged)
         videoSink = nil
         saveVideoFrame(screen.frame)  // the last screen too, however the run ended

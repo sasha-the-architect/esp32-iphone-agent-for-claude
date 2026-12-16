@@ -81,8 +81,9 @@ enum RemoteLogRedaction {
 
     /// The values this app knows are secret: model, Jev and free-line keys and the channel's own token.
     @MainActor static func knownSecrets(_ config: RemoteLogConfig) -> [String] {
-        var keys = ["llm-api-key", JevConfig.keychainAccount] + Trial.tokenAccounts
-            .compactMap { Keychain.get($0) }
+        // parenthesised: without it compactMap read only the free line's accounts and the model key was not in the list
+        let accounts: [String] = ["llm-api-key", JevConfig.keychainAccount] + Trial.tokenAccounts
+        var keys = accounts.compactMap { Keychain.get($0) }
         if let base = UserDefaults.standard.string(forKey: "baseURL") { keys += Keychain.get("llm-endpoint-" + base).map { [$0] } ?? [] }
         keys += Keychain.get(FleetLink.tokenAccount).map { [$0] } ?? []  // the dashboard's phone token (FleetLink)
         return (keys + [config.token]).filter { $0.count >= 4 }
