@@ -71,6 +71,19 @@ exactly and tell the owner if something in it cannot work on iOS.
 5. Never log the token; keep every new networking type testable (decode/encode of the three payloads in
    `FleetTests.swift`).
 
+### The dashboard's side is live (added after it was built and tested)
+
+Base URL `https://tiktok-dashboard-railway-production.up.railway.app`. Exact behaviour:
+- `POST /api/v1/app/next` → `{"work": null}` or `{"work": {"id", "kind": "screen" | "task" | "stop", "prompt"?,
+  "timeout_s"?}}`. 401 for a wrong token, 429 when asked too fast.
+- `POST /api/v1/app/screen`: `X-Request-Id` and a numeric `X-Frame-Age-Ms` are required with a picture (400
+  without). An empty body needs `X-Why` (400 without). Not a JPEG: 400. Over 3 MB: 413. Unknown id: 404. Answers
+  `{"status": "stored", ...}` or `{"status": "no_picture", "why"}`.
+- `POST /api/v1/app/task-result` → `{"status": "recorded", "id"}`; 404 for an unknown id.
+- `stop` needs no answer from the app.
+To try it without the dashboard's pages: the owner's cloud session can queue a screen request or a task for the
+phone and read the result.
+
 ## How to hand back
 
 Push to this branch. In the commit message (or a short note in the pull request if one exists) say: what compiled
