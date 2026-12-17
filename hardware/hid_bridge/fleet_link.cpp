@@ -579,13 +579,17 @@ static void fleetTask(void *) {
     liveFull = false;
     if (!failed && liveOn && live) {
       if (!liveActive) {
+        // The feed goes on from where it was. It used to start over from the GOP here, but once the stored video is
+        // full there is no decodable start to go back to: a pause of the feed (uploads failing for a while on a weak
+        // link) then lost the server's place for good. A server that has no start asks for one (`restart`).
         liveActive = true;
-        live->begun = false;  // a new feed starts from the GOP
         note("live: on (PSRAM free %u KB, internal %u KB)", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
       }
       {
         String why;
+        gop_read before = live->r;  // where this batch starts: a failed upload goes back to it
+        bool begunBefore = live->begun;
         size_t n = video_live_plan(*live, LIVE_CAP, why);
         if (n || millis() - lastLive >= LIVE_IDLE_MS) {
           if (!n && why.length()) note("live: %s", why.c_str());
@@ -599,7 +603,10 @@ static void fleetTask(void *) {
             cJSON_Delete(r);
           } else {
             failed = true;
-            live->begun = false;  // the server may not have this batch: start over
+            // The server may not have this batch: plan it again from the same place (it skips frames it already
+            // has, by their timestamps). Starting over from the GOP instead lost the stream once that was full.
+            live->r = before;
+            live->begun = begunBefore;
             note("live failed: %s", failure(*h, url, code).c_str());
           }
         }
