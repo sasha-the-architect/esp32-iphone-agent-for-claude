@@ -121,8 +121,10 @@ static void closeConnection(Http &h) {
 // way) dropped it unseen, so the request goes nowhere and its answer never comes. A failed connect is not one of
 // these: it was a new connection already.
 static bool staleConnection(int code) {
+  // SEND_HEADER_FAILED: on a connection the peer reset, the header write fails first and no request reached the server.
   return code == HTTPC_ERROR_READ_TIMEOUT || code == HTTPC_ERROR_CONNECTION_LOST ||
-         code == HTTPC_ERROR_SEND_PAYLOAD_FAILED || code == HTTPC_ERROR_NOT_CONNECTED;
+         code == HTTPC_ERROR_SEND_PAYLOAD_FAILED || code == HTTPC_ERROR_NOT_CONNECTED ||
+         code == HTTPC_ERROR_SEND_HEADER_FAILED;
 }
 
 // One request on the kept-alive connection: send() adds its headers and sends it. A dropped connection shows only when
