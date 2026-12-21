@@ -28,7 +28,7 @@
 #include <esp_ota_ops.h>
 #include "src/fleet/fleet.h"
 
-#define FLEET_LINK_VERSION "11"
+#define FLEET_LINK_VERSION "12"
 // hid_bridge.ino: the board's own command handler (the app's, the CLI's and USB serial's lines) and its status.
 String board(const String &line, const String &id, char who);
 String statusJson(bool full, char who);
@@ -37,6 +37,14 @@ static const uint32_t POLL_MS = 3000;          // ask for a command this often w
 static const uint32_t BEAT_IDLE_MS = 15000;    // heartbeat while nothing runs
 static const uint32_t BEAT_BUSY_MS = 5000;     // ... and while a command runs (the server may cancel it)
 static const uint32_t RETRY_MIN_MS = 2000, RETRY_MAX_MS = 60000;  // after a network error, doubling
+static const uint32_t CONNECT_MS = 10000;  // a new connection: TCP and the TLS handshake
+// The answer to a small request (heartbeat, ack, an empty live batch). A stale kept-alive connection hangs
+// until this runs out and then gets one more try on a new connection (exchange()), so it costs this, not 10 s.
+static const uint32_t SMALL_TIMEOUT_MS = 6000;
+// The command poll's answer. Longer than SMALL_TIMEOUT_MS: a poll the server answers slower than 6 s has already
+// claimed its command, and a retry would leave that command claimed but never run.
+static const uint32_t POLL_TIMEOUT_MS = 10000;
+static const uint32_t LIVE_TIMEOUT_MS = 20000;  // a live batch of up to LIVE_CAP, and the server's answer after it
 static const size_t RESULT_CAP = 4096, STATE_CAP = 4096, BODY_CAP = 8192;  // all in PSRAM
 // The heartbeat's "health": the board's numbers (~260 bytes) and the link's last note as a JSON string (at most
 // 6 bytes for each of its 199). The body has room: 8 KB for the 4 KB state, this and ~300 bytes of its own.
@@ -106,25 +114,59 @@ struct Http {
   HTTPClient http;
 };
 
-static int request(Http &h, const String &base, const String &key, bool post, const String &path, const char *body,
-                   String &resp) {
-  bool secure = base.startsWith("https://");
-  NetworkClient &client = secure ? static_cast<NetworkClient &>(h.tls) : h.plain;
-  h.http.setReuse(true);  // one TLS handshake, then requests on the same connection
-  h.http.setConnectTimeout(10000);
-  h.http.setTimeout(10000);
-  if (!h.http.begin(client, base + path)) return -1;
-  h.http.addHeader("X-Device-Key", key);
-  int code;
-  if (post) {
-    h.http.addHeader("Content-Type", "application/json");
-    code = h.http.POST((uint8_t *)body, strlen(body));
-  } else {
-    code = h.http.GET();
-  }
-  resp = code > 0 ? h.http.getString() : String();
+static void closeConnection(Http &h) {
   h.http.end();
-  return code;
+  h.tls.stop();
+  h.plain.stop();
+}
+
+// What a request on a connection that went stale while it sat kept-alive ends with: the server (or something on the
+// way) dropped it unseen, so the request goes nowhere and its answer never comes. A failed connect is not one of
+// these: it was a new connection already.
+static bool staleConnection(int code) {
+  // SEND_HEADER_FAILED: on a connection the peer reset, the header write fails first and no request reached the server.
+  return code == HTTPC_ERROR_READ_TIMEOUT || code == HTTPC_ERROR_CONNECTION_LOST ||
+         code == HTTPC_ERROR_SEND_PAYLOAD_FAILED || code == HTTPC_ERROR_NOT_CONNECTED ||
+         code == HTTPC_ERROR_SEND_HEADER_FAILED;
+}
+
+// One request on the kept-alive connection: send() adds its headers and sends it. A dropped connection shows only when
+// the next request on it hangs (link v11: 49 of 112 timeouts came 10 s after a good request on the same
+// connection), so a request that failed that way on a reused connection goes once more, on a new one. Only for
+// requests the server may see twice: the heartbeat, the poll, a live batch (the server skips frames it has) and an
+// ack (the server takes a repeated ack as the same one). Never a snap: MBs to send again. rewind() puts a streamed
+// body back to its start for the second try.
+template <typename Send, typename Rewind>
+static int exchange(Http &h, const String &url, uint32_t timeoutMs, String &resp, Send send, Rewind rewind) {
+  NetworkClient &client = url.startsWith("https://") ? static_cast<NetworkClient &>(h.tls) : h.plain;
+  for (int attempt = 0;; attempt++) {
+    bool reused = client.available() > 0 || client.connected();  // what HTTPClient checks before it reuses one
+    h.http.setReuse(true);  // one TLS handshake, then requests on the same connection
+    h.http.setConnectTimeout(CONNECT_MS);
+    h.http.setTimeout(timeoutMs);
+    if (!h.http.begin(client, url)) return -1;
+    int code = send();
+    resp = code > 0 ? h.http.getString() : String();
+    h.http.end();
+    if (attempt || !reused || !staleConnection(code)) return code;
+    // In the log, not `fleet`'s note: how often it happens is the point (a success after it leaves no other trace).
+    board_log("fleet: %s on a kept-alive connection, sending again on a new one", HTTPClient::errorToString(code).c_str());
+    closeConnection(h);
+    rewind();
+  }
+}
+
+static int request(Http &h, const String &base, const String &key, bool post, const String &path, const char *body,
+                   String &resp, uint32_t timeoutMs = SMALL_TIMEOUT_MS) {
+  return exchange(
+      h, base + path, timeoutMs, resp,
+      [&] {
+        h.http.addHeader("X-Device-Key", key);
+        if (!post) return h.http.GET();
+        h.http.addHeader("Content-Type", "application/json");
+        return h.http.POST((uint8_t *)body, strlen(body));
+      },
+      [] {});
 }
 
 // `snap`: the stored video (video_link.h) as the body, pulled a piece at a time while HTTPClient sends it.
@@ -256,35 +298,34 @@ class LiveBody : public Stream {
 // (`live`) and whether to start over from the GOP (`restart`: the server lost the stream's start).
 static int postLive(Http &h, const String &base, const String &key, VideoLive &l, size_t n, const String &why,
                     String &resp) {
-  bool secure = base.startsWith("https://");
-  NetworkClient &client = secure ? static_cast<NetworkClient &>(h.tls) : h.plain;
-  h.http.setReuse(true);
-  h.http.setTimeout(20000);
-  if (!h.http.begin(client, base + "/api/v1/esp32/fleet/live")) return -1;
-  h.http.addHeader("X-Device-Key", key);
-  h.http.addHeader("Content-Type", "application/octet-stream");
-  if (l.start) h.http.addHeader("X-Live-Start", "1");
-  if (why.length()) h.http.addHeader("X-Live-Why", why);
-  int code;
-  if (n) {
-    LiveBody body(l, n);
-    code = h.http.sendRequest("POST", &body, n);
-  } else {
-    code = h.http.POST((uint8_t *)"", 0);
-  }
-  resp = code > 0 ? h.http.getString() : String();
-  h.http.end();
-  h.http.setTimeout(10000);
-  return code;
+  int item = l.item;  // where the planned batch's bytes start: a second try sends them again from here
+  size_t pos = l.pos;
+  return exchange(
+      h, base + "/api/v1/esp32/fleet/live", n ? LIVE_TIMEOUT_MS : SMALL_TIMEOUT_MS, resp,
+      [&] {
+        h.http.addHeader("X-Device-Key", key);
+        h.http.addHeader("Content-Type", "application/octet-stream");
+        if (l.start) h.http.addHeader("X-Live-Start", "1");
+        if (why.length()) h.http.addHeader("X-Live-Why", why);
+        if (!n) return h.http.POST((uint8_t *)"", 0);
+        LiveBody body(l, n);
+        return h.http.sendRequest("POST", &body, n);
+      },
+      [&] {
+        l.item = item;
+        l.pos = pos;
+      });
 }
 
-// Why a request failed, for `fleet` and the log: the HTTP status, or for a failed connection the TLS library's own
-// error and whether the name resolved (HTTPClient says "connection refused" for every failed connect).
+// Why a request failed, for `fleet` and the log: the HTTP status, or the error with whether the name resolved and,
+// for a failed connect (HTTPClient says "connection refused" for every one), the TLS library's own error. Only then:
+// the TLS client keeps its last error from whatever handshake set it, so after a read timeout on an open connection
+// it told of an old one ("entropy source failed" on plain timeouts, link v11).
 static String failure(Http &h, const String &base, int code) {
   if (code == 401) return "HTTP 401 (wrong device key?)";
   if (code >= 0) return "HTTP " + String(code);
   String out = HTTPClient::errorToString(code);
-  if (base.startsWith("https://")) {
+  if (code == HTTPC_ERROR_CONNECTION_REFUSED && base.startsWith("https://")) {
     char e[96] = "";
     int tlsErr = h.tls.lastError(e, sizeof e);
     if (tlsErr) out += " (TLS -0x" + String(-tlsErr, HEX) + ": " + e + ")";
@@ -329,6 +370,12 @@ static void dropAck() {
   acks[--ackCount].result = r;
 }
 
+// Screen Mirroring as the heartbeat's `mirror` says it: off, connected (the iPhone picked the board, no video yet) or on.
+static const char *mirrorState() {
+  int ap = airplay_state();
+  return ap == AIRPLAY_STREAMING ? "on" : ap == AIRPLAY_CONNECTED ? "connected" : "off";
+}
+
 // The heartbeat's body: who the board is, its health (nullptr: left out), the fleet state. Returns the length it
 // needs; BODY_CAP or more: it was cut and is not JSON.
 static size_t beatBody(char *body, const char *state, const char *health) {
@@ -336,8 +383,7 @@ static size_t beatBody(char *body, const char *state, const char *health) {
   o += fleet_json_str(body + o, BODY_CAP - o, boardName.c_str());
   // Screen Mirroring: off, connected (the iPhone picked the board, no video yet) or on; and ms since the last
   // frame (a still screen sends a few a second). The dashboard restarts mirroring from it (device page).
-  int ap = airplay_state();
-  const char *mirror = ap == AIRPLAY_STREAMING ? "on" : ap == AIRPLAY_CONNECTED ? "connected" : "off";
+  const char *mirror = mirrorState();
   if (o < BODY_CAP)
     o += snprintf(body + o, BODY_CAP - o,
                   ",\"model\":\"ESP32-S3\",\"fw\":\"%s\",\"build\":\"%s\",\"fleet_link\":\"%s\",\"transport\":\"wifi\","
@@ -378,6 +424,7 @@ static void fleetTask(void *) {
   uint32_t liveUntil = 0, lastLive = 0;
   bool liveFull = false;  // the last batch was full: more is waiting (a catch-up), send again at once
   bool wasActive = false;
+  const char *lastMirror = nullptr;  // the Screen Mirroring state last logged (nullptr: none yet)
   String resp;
   for (;;) {
     bool liveOn = liveUntil && (int32_t)(millis() - liveUntil) < 0;
@@ -394,6 +441,15 @@ static void fleetTask(void *) {
       continue;
     }
     wasActive = true;
+    // Every change of Screen Mirroring, in the log (the dashboard's link report reads stretches without video from
+    // it) and in a heartbeat at once (the dashboard stops or starts asking for the live feed on it). Not note(): it
+    // would push the link's own last note out of `fleet`.
+    const char *mirror = mirrorState();
+    if (!lastMirror || strcmp(mirror, lastMirror)) {
+      lastMirror = mirror;
+      board_log("fleet: mirror: %s", mirror);
+      beatSoon = true;
+    }
     if (strcmp(net_mode(), "sta") || !net_up()) {
       note("waiting for a home Wi-Fi with internet (the board's own hotspot has none)");
       continue;
@@ -483,7 +539,7 @@ static void fleetTask(void *) {
                          ready         ? "/api/v1/esp32/fleet/commands?limit=1"
                          : consoleOnly ? "/api/v1/esp32/fleet/commands?limit=1&types=board,snap,ota"
                                        : "/api/v1/esp32/fleet/commands?limit=1&types=snap",
-                         nullptr, resp);
+                         nullptr, resp, POLL_TIMEOUT_MS);
       if (code >= 200 && code < 300) {
         cJSON *r = cJSON_Parse(resp.c_str());
         if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "live"))) liveUntil = (millis() + LIVE_HOLD_MS) | 1;
