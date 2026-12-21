@@ -95,14 +95,19 @@ the ESP32 core; the TLS buffers live in PSRAM (fleet_link.cpp, `fleetCalloc`).
 | every 3 s while not ready (no app) | `…&types=board,snap,ota` | the console, the screen and updates still work without the app |
 | every 3 s while an intent runs | `…&types=snap` | the screen, to watch the run |
 | for an `ota` | `GET /api/v1/esp32/firmware/{image_id}.bin` | the image, checked against the command's `size` and `sha256` |
-| while a page watches (the poll's `"live":true`) | `POST /api/v1/esp32/fleet/live` | the live feed (below); answer `{"live":bool,"restart":bool}` |
+| while a page watches (the poll's `"live":true`; the dashboard answers false while the board's heartbeat says `mirror` off) | `POST /api/v1/esp32/fleet/live` | the live feed (below); answer `{"live":bool,"restart":bool}` |
 | for a `snap` | `POST /api/v1/esp32/fleet/commands/{id}/snap` | the stored video, `Content-Type: video/h264`, `Content-Length` (see `snap` below); the server finishes the command |
 | on start, on help, at the end | `POST /api/v1/esp32/fleet/commands/{id}/ack` | `{"status":"running"\|"success"\|"failed","result":{...},"error"?}` |
 
 The board keeps one connection open between requests. Since fleet link v12, a heartbeat, poll, live batch or ack
 that times out or loses the connection on a reused connection is sent once more on a new connection (each may reach
 the server twice; an ack repeated is taken as the same one); a `snap` upload is not. Small requests wait 6 s for
-an answer.
+an answer, the poll 10 s (a poll answered later than 6 s has claimed its command, and a retry would leave it claimed
+but never run). Each retry is in the log: `fleet: <error> on a kept-alive connection, sending again on a new one`.
+
+Since v12 the board also logs every change of Screen Mirroring, `fleet: mirror: off|connected|on` (the heartbeat's
+`mirror`), and sends a heartbeat at once after it. The dashboard's link report (`app/stability.py`) reads the
+stretches without video from these lines.
 
 `fleet` in the heartbeat:
 ```json
@@ -199,7 +204,8 @@ frame since, and past a full (frozen) GOP its tail (`src/video/gop_read.c`, host
 
 ### The live feed
 
-Not a command: the command poll's answer carries `"live":true` while someone has the device page's live view open.
+Not a command: the command poll's answer carries `"live":true` while someone has the device page's live view open
+and the board's last heartbeat did not say `mirror` off (with mirroring off the dashboard answers false).
 The fleet task then sends what the video got since its last batch, every 250 ms (at once while catching up),
 `POST /api/v1/esp32/fleet/live`, as frames `[u32 LE length][u8 flags][u32 LE timestamp][AU]` (flags 1: SPS/PPS,
 2: IDR; video_link.h `video_live_fill`). A stream starts with SPS/PPS and the whole GOP since the last keyframe,

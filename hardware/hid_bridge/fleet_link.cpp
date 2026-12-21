@@ -38,9 +38,12 @@ static const uint32_t BEAT_IDLE_MS = 15000;    // heartbeat while nothing runs
 static const uint32_t BEAT_BUSY_MS = 5000;     // ... and while a command runs (the server may cancel it)
 static const uint32_t RETRY_MIN_MS = 2000, RETRY_MAX_MS = 60000;  // after a network error, doubling
 static const uint32_t CONNECT_MS = 10000;  // a new connection: TCP and the TLS handshake
-// The answer to a small request (heartbeat, poll, ack, an empty live batch). A stale kept-alive connection hangs
+// The answer to a small request (heartbeat, ack, an empty live batch). A stale kept-alive connection hangs
 // until this runs out and then gets one more try on a new connection (exchange()), so it costs this, not 10 s.
 static const uint32_t SMALL_TIMEOUT_MS = 6000;
+// The command poll's answer. Longer than SMALL_TIMEOUT_MS: a poll the server answers slower than 6 s has already
+// claimed its command, and a retry would leave that command claimed but never run.
+static const uint32_t POLL_TIMEOUT_MS = 10000;
 static const uint32_t LIVE_TIMEOUT_MS = 20000;  // a live batch of up to LIVE_CAP, and the server's answer after it
 static const size_t RESULT_CAP = 4096, STATE_CAP = 4096, BODY_CAP = 8192;  // all in PSRAM
 // The heartbeat's "health": the board's numbers (~260 bytes) and the link's last note as a JSON string (at most
@@ -154,9 +157,9 @@ static int exchange(Http &h, const String &url, uint32_t timeoutMs, String &resp
 }
 
 static int request(Http &h, const String &base, const String &key, bool post, const String &path, const char *body,
-                   String &resp) {
+                   String &resp, uint32_t timeoutMs = SMALL_TIMEOUT_MS) {
   return exchange(
-      h, base + path, SMALL_TIMEOUT_MS, resp,
+      h, base + path, timeoutMs, resp,
       [&] {
         h.http.addHeader("X-Device-Key", key);
         if (!post) return h.http.GET();
@@ -367,6 +370,12 @@ static void dropAck() {
   acks[--ackCount].result = r;
 }
 
+// Screen Mirroring as the heartbeat's `mirror` says it: off, connected (the iPhone picked the board, no video yet) or on.
+static const char *mirrorState() {
+  int ap = airplay_state();
+  return ap == AIRPLAY_STREAMING ? "on" : ap == AIRPLAY_CONNECTED ? "connected" : "off";
+}
+
 // The heartbeat's body: who the board is, its health (nullptr: left out), the fleet state. Returns the length it
 // needs; BODY_CAP or more: it was cut and is not JSON.
 static size_t beatBody(char *body, const char *state, const char *health) {
@@ -374,8 +383,7 @@ static size_t beatBody(char *body, const char *state, const char *health) {
   o += fleet_json_str(body + o, BODY_CAP - o, boardName.c_str());
   // Screen Mirroring: off, connected (the iPhone picked the board, no video yet) or on; and ms since the last
   // frame (a still screen sends a few a second). The dashboard restarts mirroring from it (device page).
-  int ap = airplay_state();
-  const char *mirror = ap == AIRPLAY_STREAMING ? "on" : ap == AIRPLAY_CONNECTED ? "connected" : "off";
+  const char *mirror = mirrorState();
   if (o < BODY_CAP)
     o += snprintf(body + o, BODY_CAP - o,
                   ",\"model\":\"ESP32-S3\",\"fw\":\"%s\",\"build\":\"%s\",\"fleet_link\":\"%s\",\"transport\":\"wifi\","
@@ -416,6 +424,7 @@ static void fleetTask(void *) {
   uint32_t liveUntil = 0, lastLive = 0;
   bool liveFull = false;  // the last batch was full: more is waiting (a catch-up), send again at once
   bool wasActive = false;
+  const char *lastMirror = nullptr;  // the Screen Mirroring state last logged (nullptr: none yet)
   String resp;
   for (;;) {
     bool liveOn = liveUntil && (int32_t)(millis() - liveUntil) < 0;
@@ -432,6 +441,15 @@ static void fleetTask(void *) {
       continue;
     }
     wasActive = true;
+    // Every change of Screen Mirroring, in the log (the dashboard's link report reads stretches without video from
+    // it) and in a heartbeat at once (the dashboard stops or starts asking for the live feed on it). Not note(): it
+    // would push the link's own last note out of `fleet`.
+    const char *mirror = mirrorState();
+    if (!lastMirror || strcmp(mirror, lastMirror)) {
+      lastMirror = mirror;
+      board_log("fleet: mirror: %s", mirror);
+      beatSoon = true;
+    }
     if (strcmp(net_mode(), "sta") || !net_up()) {
       note("waiting for a home Wi-Fi with internet (the board's own hotspot has none)");
       continue;
@@ -521,7 +539,7 @@ static void fleetTask(void *) {
                          ready         ? "/api/v1/esp32/fleet/commands?limit=1"
                          : consoleOnly ? "/api/v1/esp32/fleet/commands?limit=1&types=board,snap,ota"
                                        : "/api/v1/esp32/fleet/commands?limit=1&types=snap",
-                         nullptr, resp);
+                         nullptr, resp, POLL_TIMEOUT_MS);
       if (code >= 200 && code < 300) {
         cJSON *r = cJSON_Parse(resp.c_str());
         if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "live"))) liveUntil = (millis() + LIVE_HOLD_MS) | 1;
