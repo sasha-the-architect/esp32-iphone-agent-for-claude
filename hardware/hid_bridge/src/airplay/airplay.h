@@ -31,6 +31,7 @@ typedef struct {
   uint8_t ed25519_seed[32]; // long-term pairing identity (keep stable across boots)
   uint16_t width, height;   // advertised display
   uint8_t max_fps;
+  bool no_audio;            // advertise a receiver that takes no sound (`apaudio off`); false: as an Apple TV
   // H.264 out, Annex-B. Called from the mirror task; the data is only valid during the call.
   void (*on_config)(const uint8_t *sps_pps, size_t len);
   void (*on_au)(const uint8_t *au, size_t len, bool idr);
@@ -54,6 +55,9 @@ const char *airplay_source(void);
 // The board joined a home network without a restart: advertise over mDNS again (a new responder). The one set up for
 // the hotspot was not found there (2026-11-17). Going back to the hotspot restarts the board instead (netcfg.cpp).
 void airplay_readvertise(void);
+// Take the services back before a restart: phones keep a record that is not withdrawn for its whole lifetime (over an
+// hour), so one the board no longer offers after the restart (_raop._tcp, `apaudio off`) would still be listed.
+void airplay_unadvertise(void);
 // Display advertised in /info from the next mirroring session on.
 void airplay_set_display(uint16_t width, uint16_t height, uint8_t max_fps);
 airplay_audio_stats airplay_audio(void);

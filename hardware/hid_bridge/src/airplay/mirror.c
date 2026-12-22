@@ -68,6 +68,10 @@ static struct {
 static volatile uint32_t data_conns;  // airplay_data_conns()
 uint32_t airplay_data_conns(void) { return data_conns; }
 
+static volatile uint32_t frames;  // ap_mirror_frames()
+uint32_t ap_mirror_frames(void) { return frames; }
+
+int64_t ap_now_ms(void) { return esp_timer_get_time() / 1000; }
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 
@@ -90,7 +94,9 @@ static void close_fd(int *fd) {
 // SPS + PPS from the unencrypted codec packet (an avcC record) -> Annex-B config.
 static void handle_codec(const uint8_t *hdr, const uint8_t *p, size_t n) {
   static const uint8_t sc[4] = {0, 0, 0, 1};
-  ap_log("mirror: codec packet, option %02x %02x, %u bytes", hdr[6], hdr[7], (unsigned)n);
+  // 56 (H.265: 5e) instead of 16 (1e): the sender stops its video here, asleep or paused (UxPlay raop_rtp_mirror.c)
+  bool paused = hdr[6] == 0x56 || hdr[6] == 0x5e;
+  ap_log("mirror: codec packet, option %02x %02x, %u bytes%s", hdr[6], hdr[7], (unsigned)n, paused ? " (paused)" : "");
   uint8_t cfg[GOP_CFG_MAX];
   if (n >= 8 && !memcmp(p + 4, "hvc1", 4)) { ap_log("mirror: H.265 stream not supported"); return; }
   if (n < 11) return;
@@ -193,6 +199,7 @@ static void handle_packet(const uint8_t *hdr, uint8_t *p, size_t n) {
   if (gap >= 10) ap_log("mirror: video again after %d s", (int)gap);
   m.last_video_us = m.last_data_us;
   m.quiet_logged = false;
+  frames++;
   // the keystream continues across packets, as in mirror_buffer_decrypt()
   if (n > m.copy_cap) {
     heap_caps_free(m.copy);

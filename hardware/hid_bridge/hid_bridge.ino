@@ -42,6 +42,8 @@
 #include "board_support.h"
 #include "hid_mode.h"
 #include "radio_cfg.h"
+#include "guard_cfg.h"
+#include "apaudio_cfg.h"
 #include <Preferences.h>
 #ifdef HID_TRANSPORT_BLE
 #include "ble_hid.h"
@@ -98,6 +100,8 @@ static bool absPointer() { return false; }
 static int homeReportMs() { return hid_ble() ? 4 : 2; }
 static int homeUpReports() { return hid_ble() ? 10 : HOME_REPORTS; }
 static uint32_t restartAt;  // `hidmode`: restart once the reply is out (0: none)
+static uint32_t rebootAt;   // `reboot`: the same, and once the dashboard has its answer too (0: none)
+const uint32_t REBOOT_ACK_MS = 20000;  // ... but no longer than this: the server may be away
 static String receiverName = BOARD_NAME_TEXT;
 
 // The name a board was flashed with (`flash.sh --name`) is kept in NVS ("board"/"name"), so an image built
@@ -467,6 +471,13 @@ String board(const String &line, const String &id, char who) {
   // intents, which it sends a board that says it takes them.
   if (cmd == "fleet") return fleet_command(arg);
   if (cmd == "radio") return radio_command(arg);  // Bluetooth and Wi-Fi power, the hotspot channel (radio_cfg.h)
+  if (cmd == "guard") return guard_command(arg);  // the click guard during fleet runs (guard_cfg.h)
+  if (cmd == "apaudio") return apaudio_command(arg);  // AirPlay audio, from the next boot on (apaudio_cfg.h)
+  if (cmd == "reboot") {  // to apply `apaudio` from the dashboard: `hidmode`'s restart is refused there
+    if (arg.length()) return "err usage: reboot";
+    rebootAt = (millis() + 500) | 1;  // after the reply has gone out (loop())
+    return "ok restarting";
+  }
   if (who == FROM_APP) {
     String reply;
     if (fleet_app_line(cmd, arg, reply)) return reply;
@@ -750,6 +761,8 @@ void startAirplay() {
   cfg.width = cfg_width();
   cfg.height = cfg_height();
   cfg.max_fps = cfg_fps();
+  cfg.no_audio = !apaudio_on();
+  if (cfg.no_audio) board_log("airplay: audio off (`apaudio`)");
   cfg.on_config = video_on_config;
   cfg.on_au = video_on_au;
   cfg.on_audio = wv_audio;
@@ -831,6 +844,13 @@ void loop() {
   if (restartAt && (int32_t)(millis() - restartAt) >= 0) {
     board_log("hidmode/ptrmode: restarting into the new input mode");
     delay(100);
+    ESP.restart();
+  }
+  if (rebootAt && (int32_t)(millis() - rebootAt) >= 0 &&
+      (fleet_console_told() || millis() - rebootAt >= REBOOT_ACK_MS)) {
+    board_log("reboot: restarting");
+    airplay_unadvertise();  // `apaudio off` drops a service, which phones would remember
+    delay(300);             // for the goodbyes and the log line to go out
     ESP.restart();
   }
   net_poll();
@@ -933,7 +953,12 @@ void loop() {
 #if DEBUG_SERIAL
   unsigned long started = millis();
 #endif
-  String reply = id.toInt() || id == "0" ? board(rest, id, who) : "err missing request id";
+  // The click guard sees the app's own Bluetooth lines only: the dashboard's console and routines (fleet_poll), a
+  // paired computer and USB serial are people's or their tools' clicks, which say what they are for.
+  if (who == FROM_APP && rest.startsWith("log ")) guard_app_log(rest.c_str() + 4);
+  String reply = !(id.toInt() || id == "0")               ? String("err missing request id")
+                 : who == FROM_APP && guard_blocks(rest) ? String("ok")  // an `err` would fail the app's step
+                                                          : board(rest, id, who);
   if (reply.length()) {
     if (!rest.startsWith("result")) keepReply(id, reply, who);
     ble_reply_timing(recv, popped - recv, millis() - popped);

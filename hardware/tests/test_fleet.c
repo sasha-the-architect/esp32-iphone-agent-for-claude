@@ -693,6 +693,7 @@ static void test_log_ring(void) {
   cmd(&c, "{\"id\":\"l4\",\"command_type\":\"board\",\"payload\":{\"line\":\"ping\"}}");
   CHECK(fleet_start(&f, &c, 0, err, sizeof err));
   fleet_log_line(&f, "during a console command");
+  CHECK(!fleet_running(&f));  // nor does the click guard work then
   CHECK(!strstr(f.log, "console command"));
 }
 
@@ -825,6 +826,7 @@ static void test_resend(void) {
   CHECK(fleet_tick(&f, FLEET_START_RETRY_MS, line, sizeof line) && !strcmp(line, "btn run 0"));
   fleet_ui_line(&f, RUN, 20000);
   CHECK(f.state == FLEET_RUNNING && f.items[0].state == FLEET_ITEM_RUNNING && f.items[0].started_at == 20000);
+  CHECK(fleet_running(&f));
   for (uint32_t t = 25000; t <= 2 * FLEET_START_MS; t += 5000) {
     fleet_ui_line(&f, RUN, t);
     CHECK(!fleet_tick(&f, t, line, sizeof line));

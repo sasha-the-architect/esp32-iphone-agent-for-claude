@@ -75,6 +75,7 @@ static bool send_all(int fd, const void *p, size_t n) {
 }
 
 static void close_conn(ap_conn *c) {
+  ap_session_end(c, "connection closed");
   if (ap_mirror_owner == c) {
     ap_mirror_stop();
     ap_mirror_owner = NULL;
@@ -222,6 +223,8 @@ bool airplay_start(const airplay_cfg *cfg) {
   // stopped answering (2026-12-02, Manina04).
   return xTaskCreatePinnedToCoreWithCaps(server_task, "rtsp", 12 * 1024, NULL, 5, NULL, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS;
 }
+
+void airplay_unadvertise(void) { mdns_free(); }  // sends the goodbyes; nothing to do when it never started
 
 void airplay_readvertise(void) {
   mdns_free();

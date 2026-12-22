@@ -27,6 +27,8 @@ hardware/tests/test_gop_read
 hardware/tests/test_gop_read.dSYM/
 hardware/tests/test_live_batch
 hardware/tests/test_live_batch.dSYM/
+hardware/tests/test_airplay
+hardware/tests/test_airplay.dSYM/
 hardware/tools/out/
 
 # Firmware release packages (hardware/tools/fw_release.py)

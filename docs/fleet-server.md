@@ -34,12 +34,13 @@ Code: `hardware/hid_bridge/src/fleet/fleet.c` (the state machine, pure C, host t
 
 ## Limits
 
-- **AirPlay audio stays on** (`flash.sh` default; `--no-audio` exists but is not for fleet boards). With audio on, iOS
-  sends the phone's sound to the board and TikTok shows its "AirPlay · Tap for more devices" casting bar and plays
-  videos one after another, which derails intents. A `--no-audio` build looked like the fix, but an iPhone 15 Pro
-  (iOS 26) set up mirroring to it, sent the codec settings and then no frame, and closed it after a minute
-  (2026-12-14): mirroring needs the audio-capable receiver. The TikTok side is to be handled on the phone (send the
-  sound back to the iPhone's speaker).
+- **AirPlay audio is on** unless someone turns it off (`apaudio off`, below "Since v14"; `flash.sh --no-audio` builds
+  an image that starts with it off). With audio on, iOS sends the phone's sound to the board and TikTok shows its
+  "AirPlay · Tap for more devices" casting bar and plays videos one after another, which derails intents. A
+  `--no-audio` build looked like the fix, but an iPhone 15 Pro (iOS 26) set up mirroring to it, sent the codec settings
+  and then no frame, and closed it after a minute (2026-12-14). That build still claimed audio in places, so the result
+  is weak evidence; `apaudio off` is the consistent version to test again. **Do not send the sound back with "iPhone Speaker" in TikTok's device list**: iOS
+  then ends Screen Mirroring (the click guard, below, is there for that tap).
 
 - **Only the app's 5 newest saved intents can be run**, by name. Keep the ones the dashboard runs among the newest
   (re-save or duplicate an intent to bring it to the top); two picks with the same 24-byte name are refused.
@@ -90,7 +91,7 @@ the ESP32 core; the TLS buffers live in PSRAM (fleet_link.cpp, `fleetCalloc`).
 
 | When | Request | Body / response |
 |---|---|---|
-| every 15 s (5 s while a command runs), and right after a change | `POST /api/v1/esp32/heartbeat` | `{"status":"online","display_name","model","fw","build","fleet_link":"12","transport":"wifi","ip","mirror","vage","up","health":{...},"fleet":{...}}` (`mirror`: Screen Mirroring `off`, `connected` or `on`; `vage`: ms since the last frame; `up`: s since boot; `build`: the first 8 hex digits of the running image's ELF SHA-256, all ESP-IDF keeps in RAM; the dashboard matches them against the image); response `{"cancel":true}` stops the running command |
+| every 15 s (5 s while a command runs), and right after a change | `POST /api/v1/esp32/heartbeat` | `{"status":"online","display_name","model","fw","build","fleet_link":"14","transport":"wifi","ip","mirror","vage","up","health":{...},"fleet":{...}}` (`mirror`: Screen Mirroring `off`, `connected` or `on`; `vage`: ms since the last frame; `up`: s since boot; `build`: the first 8 hex digits of the running image's ELF SHA-256, all ESP-IDF keeps in RAM; the dashboard matches them against the image); response `{"cancel":true}` stops the running command |
 | every 3 s while ready | `GET /api/v1/esp32/fleet/commands?limit=1` | `{"commands":[{"id","command_type","payload",...}]}`; the server marks the command claimed |
 | every 3 s while not ready (no app) | `…&types=board,snap,ota` | the console, the screen and updates still work without the app |
 | every 3 s while an intent runs | `…&types=snap` | the screen, to watch the run |
@@ -118,6 +119,90 @@ with another task" or "the iOS app sends no run state"). And a `btn run` the app
 app idle, is sent once more; the intent still fails 30 s after the first press. A run that started is never pressed
 again. Between two intents of a series the board can now take up to about 90 s (the dashboard's overrun allowance
 counts 95 s per intent).
+
+### Since v14: the click guard, `apaudio`, what a session was
+
+All three commands work from the dashboard's console (`board` lines), the app's link, a paired computer and USB serial.
+
+| Command | What it does |
+|---|---|
+| `guard` | the click guard's mode: `ok off`, `ok log` or `ok on` |
+| `guard off\|log\|on` | sets it, at once, and keeps it across restarts and updates. Default `log` |
+| `apaudio` | AirPlay audio: `ok on` or `ok off`; `(now on: restart the board to apply)` when the stored setting is not this boot's |
+| `apaudio on\|off` | stores it for the next boot. Default `on` |
+| `reboot` | answers `ok restarting`, then restarts the board. From the dashboard it waits until the command's result is in (at most 20 s), so make it the last line. Screen Mirroring ends: someone has to start it again on the iPhone |
+
+**The click guard.** TikTok's "AirPlay" bar opens the list of AirPlay devices, and a tap on its "iPhone Speaker" row
+makes iOS end the whole mirroring session: all three losses during runs on PB5 (2026-12-21/22) followed a tap at
+height 0.735. The app logs where a tap goes before it sends the click, and relays its log to the board, which does the
+clicking. A line of that log arms the guard for 5 s when it
+
+- contains `iPhone Speaker` (any case), or
+- is a tap aimed at a height from 0.725 to 0.745 of the screen: `tap (0.388, 0.735): pointer from …`, or the step
+  before it, in thousandths of the screen: `step: tap "…" -> at(x: 388, y: 735)`, or
+- is the app's `tap again: …` after such a tap, with the pointer still there: a new 5 s from that line. The app presses
+  once more when a tap changed nothing, as a blocked one always looks, and that came 18 s after the tap once.
+
+Two lines with the name arm nothing, because no tap of the row follows them: `step 204: tap text="iPhone Speaker" …`,
+the record of a step that is over, and a `step: tap "iPhone Speaker" -> …` that is not `at(x: …, y: …)` (the row was
+not found, so the app taps nothing).
+
+The next tap aimed elsewhere disarms it (a tap line at the very place an "iPhone Speaker" step named is that step's
+tap, at any height), and so does a long press or a drag. So does the pointer leaving the place: `home`, or moves (or
+`abs`) that add up to more than 20 pointer units by the next press. That covers the next tap when its own line was
+dropped; the app's `move 12 0` and back, with which it finds its pointer, changes nothing. While it is armed **and an intent of the dashboard runs**, a
+`click` or `press` from the app is held back in mode `on` (the app is told `ok`, as if it had happened: an error would
+fail its step), or done and logged in mode `log`. A `release` always goes through. Clicks from the dashboard's console
+and routines, a paired computer or USB serial are never touched, nor is anything outside a run.
+
+```
+guard: would block click (tap at 388 735 of 1000)     mode log: the click was done
+guard: blocked press (speaker row by name)            mode on: it was not
+```
+
+Start in `log` and compare its lines with the app's taps over several runs: a loss of mirroring after a tap at 0.735
+*without* a line means the app's log line never arrived (the relay is best effort: 10 lines a second, dropped while the
+link is busy). A line on a tap or swipe that was fine is a false alarm: any tap at that height counts, whatever is
+there, and so does a swipe that starts within 5 s where such a tap was. The guard does not close the device list and does not remove the bar.
+
+**`apaudio off`.** The board stops saying that it takes sound, everywhere: the audio bits of its features (9, 10, 11,
+18-21 and 30) are clear in the Bonjour record and in `GET /info`, `_raop._tcp` is not advertised, and `/info` has no
+`initialVolume`, `audioLatencies`, `audioFormats` or `txtRAOP`. An audio stream that is set up anyway is answered as
+before and logged (`setup: an audio stream although apaudio is off`). With `on` every answer is byte for byte what v13
+gave (hardware/tests/test_airplay.c). Whether iOS still mirrors to such a board, and whether TikTok's bar goes, only
+the test below can say.
+
+1. With nothing queued, note how long the bar takes to show with audio on.
+2. On the dashboard's console: `apaudio off`, then `reboot` (not a power cycle: `reboot` first takes the board's
+   Bonjour records back, which the iPhone would otherwise remember for over an hour, `_raop._tcp` among them). When the
+   board is back, `apaudio` answers `ok off`, and its log has `airplay: audio off` from the boot. Then turn the iPhone's
+   Wi-Fi off and on, in case it missed that.
+3. On the iPhone, start Screen Mirroring to the board and open TikTok within 30 s, with the sound up.
+4. Watch the phone itself for 5 minutes. Do it all at least twice.
+5. "No bar" counts only when, the whole time, the phone shows Screen Mirroring active, the board's session is open
+   (heartbeat `mirror` `on`, no `session: ended` line, and frames still coming), and TikTok is audibly playing from the
+   phone. Without all three it says nothing: a session that iOS gave up shows no bar either.
+6. Bar still there: check that the log has no `setup: audio stream`, restart the iPhone (it may remember the board) and
+   try once more. No picture, or closed after a minute: `apaudio on`, `reboot`.
+
+**What a session was.** A few lines in the board's log (`logs`, and the app's log as `board: …`):
+
+```
+setup: sender AirPlay/960.7.2, sourceVersion 960.7.2, osVersion 27.0     "-": the phone did not say
+setup: session from iPhone16,1, timing port 51125                       the phone's name is no longer logged
+setup: mirror stream on port 7100, type 110
+setup: audio stream ct=8 spf=480 sr=44100 type=96 audioFormat=16777216 usingScreen=1
+mirror: codec packet, option 16 01, 36 bytes                            option 56 (or 5e): "(paused)", no video follows
+teardown (audio) after 254 s, 5120 video frames, audio was set up
+teardown (session) after 255 s, 5123 video frames, audio was set up
+session: ended (teardown) after 255 s, 5123 video frames, audio was set up
+```
+
+`audioFormat`, `usingScreen` and `isMedia` are there only when the phone sends them; `ct` 8 is the screen's sound
+(AAC-ELD), 2 a player's (ALAC). `teardown` names the streams the phone ends (`audio`, `video`, or `session` when it
+names none: everything). `session: ended` comes once per session: `teardown` (the phone ended it), `connection closed`
+(it went without saying so), `a new setup`, or `another session took over`. Video frames are the packets received since
+the session's setup: 0 with a session of a minute is what the 2026-12-14 build saw.
 
 `fleet` in the heartbeat:
 ```json
@@ -252,4 +337,5 @@ dashboard cannot update again. The previous image then heartbeats its old build,
 make -C hardware/tests test   # includes the fleet tests (needs mbedtls 3 and cJSON: apt libmbedtls-dev libcjson-dev)
 make -C hardware/tests fleet  # the fleet tests alone
 make -C hardware/tests gopread  # the snap upload's video reader alone
+make -C hardware/tests airplay  # GET /info with audio on and off, a session's log lines
 ```

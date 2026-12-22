@@ -44,10 +44,10 @@ static bool is_bplist(const ap_req *req) {
 static void info_txt(bp_writer *w, int root, bool airplay) {
   uint8_t txt[512];
   size_t n = ap_txt_record(airplay, txt, sizeof txt);
+  if (!n) return;  // `apaudio off`: no RAOP service to describe
   bp_w_set(w, root, airplay ? "txtAirPlay" : "txtRAOP", bp_w_data(w, txt, n));
 }
 
-#ifndef NO_AIRPLAY_AUDIO
 static void audio_entries(bp_writer *w, int root) {
   int lat = bp_w_array(w), fmt = bp_w_array(w);
   bp_w_set(w, root, "audioLatencies", lat);
@@ -65,7 +65,6 @@ static void audio_entries(bp_writer *w, int root) {
     bp_w_set(w, f, "audioOutputFormats", bp_w_uint(w, 0x3fffffc));
   }
 }
-#endif
 
 static void handle_info(ap_conn *c, const ap_req *req, ap_resp *res) {
   bool txt_airplay = false, txt_raop = false, cseq = ap_header(req, "CSeq") != NULL;
@@ -94,7 +93,7 @@ static void handle_info(ap_conn *c, const ap_req *req, ap_resp *res) {
     bp_w_set(&w, root, "deviceID", bp_w_string(&w, id));
     bp_w_set(&w, root, "macAddress", bp_w_string(&w, id));
     bp_w_set(&w, root, "pk", bp_w_data(&w, ap_pk, 32));
-    bp_w_set(&w, root, "features", bp_w_uint(&w, AP_FEATURES));
+    bp_w_set(&w, root, "features", bp_w_uint(&w, ap_features()));
     bp_w_set(&w, root, "name", bp_w_string(&w, ap_cfg.name));
     bp_w_set(&w, root, "pi", bp_w_string(&w, AP_PI));
     bp_w_set(&w, root, "vv", bp_w_uint(&w, 2));
@@ -104,10 +103,10 @@ static void handle_info(ap_conn *c, const ap_req *req, ap_resp *res) {
     bp_w_set(&w, root, "keepAliveSendStatsAsBody", bp_w_bool(&w, true));
     bp_w_set(&w, root, "model", bp_w_string(&w, AP_MODEL));
     if (cseq) {
-#ifndef NO_AIRPLAY_AUDIO
-      bp_w_set(&w, root, "initialVolume", bp_w_real(&w, 0.0));
-      audio_entries(&w, root);
-#endif
+      if (!ap_cfg.no_audio) {
+        bp_w_set(&w, root, "initialVolume", bp_w_real(&w, 0.0));
+        audio_entries(&w, root);
+      }
       int displays = bp_w_array(&w), d = bp_w_dict(&w);
       bp_w_set(&w, root, "displays", displays);
       bp_w_append(&w, displays, d);
@@ -177,6 +176,51 @@ static void handle_fp_setup(ap_conn *c, const ap_req *req, ap_resp *res) {
   }
 }
 
+// ---- what a session was, for the log (docs/fleet-server.md, "Since v14") ----
+
+// A value from the sender for a log line: printable ASCII only, cut to the buffer. "-" when it is not there.
+static void log_value(const bp_reader *r, int dict, const char *key, char *out, size_t cap) {
+  char s[64] = "";
+  size_t k = 0;
+  bp_get_string(r, bp_dict_get(r, dict, key), s, sizeof s);
+  for (const char *p = s; *p && k + 1 < cap; p++) if (*p > ' ' && *p < 0x7f) out[k++] = *p;
+  if (!k) out[k++] = '-';
+  out[k] = 0;
+}
+
+// " key=N" for a number or a yes/no (iOS versions differ in which they send), nothing when it is not there.
+static void log_number(const bp_reader *r, int dict, const char *key, char *out, size_t cap) {
+  int ref = bp_dict_get(r, dict, key);
+  uint64_t u = 0;
+  bool b = false;
+  out[0] = 0;
+  if (bp_get_uint(r, ref, &u)) snprintf(out, cap, " %s=%llu", key, (unsigned long long)u);
+  else if (bp_get_bool(r, ref, &b)) snprintf(out, cap, " %s=%d", key, b);
+}
+
+static unsigned session_s(const ap_conn *c) { return (unsigned)((ap_now_ms() - c->session_ms) / 1000); }
+static unsigned session_frames(const ap_conn *c) { return (unsigned)(ap_mirror_frames() - c->session_frames); }
+
+static void session_begin(ap_conn *c, const ap_req *req, const bp_reader *r, int top) {
+  ap_session_end(c, "a new setup");
+  c->in_session = true;
+  c->had_audio = false;
+  c->session_ms = ap_now_ms();
+  c->session_frames = ap_mirror_frames();
+  const char *agent = ap_header(req, "User-Agent");
+  char source[24], os[24];
+  log_value(r, top, "sourceVersion", source, sizeof source);
+  log_value(r, top, "osVersion", os, sizeof os);
+  ap_log("setup: sender %.40s, sourceVersion %s, osVersion %s", agent ? agent : "-", source, os);
+}
+
+void ap_session_end(ap_conn *c, const char *how) {
+  if (!c->in_session) return;
+  c->in_session = false;
+  ap_log("session: ended (%s) after %u s, %u video frames, audio %s", how, session_s(c), session_frames(c),
+         c->had_audio ? "was set up" : "never set up");
+}
+
 // First SETUP: FairPlay-decrypt the AES key and, after legacy pairing, hash it with the ECDH secret.
 static void setup_session(ap_conn *c, bp_reader *r, int top, bp_writer *w, int root) {
   const uint8_t *ekey, *eiv;
@@ -195,15 +239,15 @@ static void setup_session(ap_conn *c, bp_reader *r, int top, bp_writer *w, int r
   c->have_aes = true;
   bp_get_uint(r, bp_dict_get(r, top, "timingPort"), &port);
   c->timing_rport = (uint16_t)port;
-  char model[48] = "", name[64] = "";
+  char model[48] = "";
   bp_get_string(r, bp_dict_get(r, top, "model"), model, sizeof model);
-  bp_get_string(r, bp_dict_get(r, top, "name"), name, sizeof name);
-  ap_log("setup: session from %s (%s), timing port %u", name, model, (unsigned)port);
   // Kept for the status (`src`), so an app can tell its own device's mirroring from another's on the same board.
   size_t k = 0;
   for (const char *p = model; *p && k < sizeof c->model - 1; p++)
     if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == ',') c->model[k++] = *p;
   c->model[k] = 0;
+  // Not the phone's name, which is often its owner's: this line goes to the app's log and the dashboard.
+  ap_log("setup: session from %s, timing port %u", k ? c->model : "an unnamed model", (unsigned)port);
   bp_w_set(w, root, "timingPort", bp_w_uint(w, AP_TIMING_PORT));
   bp_w_set(w, root, "eventPort", bp_w_uint(w, 0));
 }
@@ -214,7 +258,10 @@ static void handle_setup(ap_conn *c, const ap_req *req, ap_resp *res) {
   int top = bp_open(&r, req->body, req->body_len);
   bp_writer_init(&w);
   int root = bp_w_dict(&w);
-  if (bp_dict_get(&r, top, "ekey") >= 0) setup_session(c, &r, top, &w, root);
+  if (bp_dict_get(&r, top, "ekey") >= 0) {
+    session_begin(c, req, &r, top);
+    setup_session(c, &r, top, &w, root);
+  }
 
   int streams = bp_dict_get(&r, top, "streams");
   if (bp_type(&r, streams) == BP_ARRAY) {
@@ -226,12 +273,15 @@ static void handle_setup(ap_conn *c, const ap_req *req, ap_resp *res) {
       int d = bp_w_dict(&w);
       if (type == 110) {  // mirroring
         bp_get_uint(&r, bp_dict_get(&r, s, "streamConnectionID"), &id);
+        // The mirror stream has one owner: starting it here stops another connection's.
+        if (c->have_aes && ap_mirror_owner && ap_mirror_owner != c)
+          ap_session_end(ap_mirror_owner, "another session took over");
         if (!c->have_aes || !ap_mirror_start(c->aeskey, id, c->remote_ip, c->timing_rport)) {
           ap_log("setup: mirror stream failed");
           res->close = true;
         } else {
           ap_mirror_owner = c;
-          ap_log("setup: mirror stream on port %d", AP_MIRROR_PORT);
+          ap_log("setup: mirror stream on port %d, type 110", AP_MIRROR_PORT);
         }
         bp_w_set(&w, d, "dataPort", bp_w_uint(&w, AP_MIRROR_PORT));
       } else if (type == 96) {  // audio, sent while the phone plays sound
@@ -242,8 +292,14 @@ static void handle_setup(ap_conn *c, const ap_req *req, ap_resp *res) {
         if (c->have_aes) ap_mirror_audio(c->aeskey, c->eiv, (int)ct);
         bp_w_set(&w, d, "dataPort", bp_w_uint(&w, AP_AUDIO_DATA_PORT));
         bp_w_set(&w, d, "controlPort", bp_w_uint(&w, AP_AUDIO_CTRL_PORT));
-        ap_log("setup: audio stream ct=%u spf=%u sr=%u%s", (unsigned)ct, (unsigned)spf, (unsigned)sr,
-               ct == AP_AUDIO_CT_AAC_ELD ? "" : " (not AAC-ELD: counted, not forwarded)");
+        c->had_audio = true;
+        char format[40], screen[40], media[40];  // which sound it is: the screen's (AAC-ELD) or a player's
+        log_number(&r, s, "audioFormat", format, sizeof format);
+        log_number(&r, s, "usingScreen", screen, sizeof screen);
+        log_number(&r, s, "isMedia", media, sizeof media);
+        if (ap_cfg.no_audio) ap_log("setup: an audio stream although apaudio is off");
+        ap_log("setup: audio stream ct=%u spf=%u sr=%u type=96%s%s%s%s", (unsigned)ct, (unsigned)spf, (unsigned)sr, format,
+               screen, media, ct == AP_AUDIO_CT_AAC_ELD ? "" : " (not AAC-ELD: counted, not forwarded)");
       } else {
         ap_log("setup: unknown stream type %u", (unsigned)type);
         res->close = true;
@@ -294,6 +350,8 @@ static void handle_ok(ap_conn *c, const ap_req *req, ap_resp *res) {}
 static void handle_teardown(ap_conn *c, const ap_req *req, ap_resp *res) {
   bp_reader r;
   bool video = false, any = false;
+  char named[48] = "";  // the streams the body names
+  size_t o = 0;
   int top = bp_open(&r, req->body, req->body_len);
   int streams = bp_dict_get(&r, top, "streams");
   for (int i = 0; i < bp_count(&r, streams); i++) {
@@ -301,14 +359,22 @@ static void handle_teardown(ap_conn *c, const ap_req *req, ap_resp *res) {
     bp_get_uint(&r, bp_dict_get(&r, bp_array_get(&r, streams, i), "type"), &type);
     any = true;
     video |= type == 110;
+    if (o < sizeof named)
+      o += type == 110  ? snprintf(named + o, sizeof named - o, "%svideo", o ? ", " : "")
+           : type == 96 ? snprintf(named + o, sizeof named - o, "%saudio", o ? ", " : "")
+                        : snprintf(named + o, sizeof named - o, "%stype %u", o ? ", " : "", (unsigned)type);
   }
   ap_resp_header(res, "Connection", "close");
   if ((video || !any) && ap_mirror_owner == c) {  // iOS >= 17 may send no stream list when mirroring stops
     ap_mirror_stop();
     ap_mirror_owner = NULL;
   }
-  ap_log("teardown (%s)", video ? "video" : any ? "audio" : "session");
+  if (c->in_session)
+    ap_log("teardown (%s) after %u s, %u video frames, audio %s", any ? named : "session", session_s(c), session_frames(c),
+           c->had_audio ? "was set up" : "never set up");
+  else ap_log("teardown (%s), no session", any ? named : "session");
   if (any && !video) ap_mirror_audio_end();
+  if (video || !any) ap_session_end(c, "teardown");
 }
 
 static handler_t find(const char *method, const char *url) {

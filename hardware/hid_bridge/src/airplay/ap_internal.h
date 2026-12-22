@@ -21,15 +21,16 @@
 #define AP_VERSION "220.68"
 #define AP_PI "2e388006-13ba-4041-9a67-25dd4a43d536"
 // features bits as UxPlay sets them: mirroring, FairPlay auth, legacy pairing (bit 27) ...
-#ifdef NO_AIRPLAY_AUDIO
-// Clear SupportsAudio (bit 9), AudioRedundant (bit 10), and AudioFormats 0..3 (bits 18..21)
-// so iOS treats the receiver as video-mirroring-only and keeps audio on the phone.
-#define AP_FEATURES (0x5A7FFEE6ull & ~0x3C0600ull)
-#else
-#define AP_FEATURES 0x5A7FFEE6ull
-#endif
+#define AP_FEATURES_ALL 0x5A7FFEE6ull
+// Everything in them about sound, cleared with `apaudio off` (ap_cfg.no_audio) so iOS treats the receiver as
+// video-mirroring-only and keeps audio on the phone: audio (bit 9), bit 10 (UxPlay sets it, unnamed), packet redundancy
+// (bit 11: the old --no-audio build still claimed it), audio formats 1-4 (bits 18-21) and RAOP support (bit 30).
+#define AP_FEATURES_AUDIO (7ull << 9 | 15ull << 18 | 1ull << 30)
 
 extern airplay_cfg ap_cfg;
+static inline uint64_t ap_features(void) {
+  return ap_cfg.no_audio ? AP_FEATURES_ALL & ~AP_FEATURES_AUDIO : AP_FEATURES_ALL;
+}
 extern uint8_t ap_pk[32];  // Ed25519 public key
 extern uint8_t ap_sk[64];  // libsodium secret key (seed + pk)
 void ap_log(const char *fmt, ...);
@@ -58,6 +59,8 @@ bool ap_mirror_start(const uint8_t aeskey[16], uint64_t stream_id, uint32_t remo
 void ap_mirror_stop(void);
 bool ap_mirror_running(void);
 bool ap_mirror_streaming(void);
+uint32_t ap_mirror_frames(void);  // video packets received since boot
+int64_t ap_now_ms(void);          // since boot
 // The audio stream of the running mirror session (SETUP type 96): ct is its compression type; only AAC-ELD
 // (AP_AUDIO_CT_AAC_ELD) is decrypted and forwarded, other packets are only counted.
 void ap_mirror_audio(const uint8_t aeskey[16], const uint8_t eiv[16], int ct);
@@ -66,7 +69,8 @@ void ap_mirror_audio_end(void);  // TEARDOWN of the audio stream: logs what it c
 
 // ---- mdns.c ----
 bool ap_mdns_start(void);
-// TXT record of _airplay._tcp (airplay=true) or _raop._tcp in DNS wire format (len-prefixed "k=v").
+// TXT record of _airplay._tcp (airplay=true) or _raop._tcp in DNS wire format (len-prefixed "k=v"). 0: no such
+// service (_raop with ap_cfg.no_audio).
 size_t ap_txt_record(bool airplay, uint8_t *out, size_t cap);
 void ap_deviceid(char out[18]);  // "AA:BB:CC:DD:EE:FF"
 
@@ -103,10 +107,16 @@ typedef struct {
   uint8_t eiv[16];     // SETUP eiv: the audio stream's AES-CBC IV
   uint16_t timing_rport;
   char model[24];      // the sender's hardware model from SETUP, e.g. "iPad15,3" (letters, digits, commas only)
+  // The mirroring session, from its SETUP to its end, for the log (ap_session_end).
+  bool in_session, had_audio;  // had_audio: an audio stream was set up at some point
+  int64_t session_ms;          // when it began
+  uint32_t session_frames;     // ap_mirror_frames() then
 } ap_conn;
 
 extern ap_conn *ap_mirror_owner;  // connection whose SETUP started the mirror stream
 
 const char *ap_header(const ap_req *r, const char *name);
 void ap_resp_header(ap_resp *r, const char *name, const char *val);
+// The one-line summary when a session ends: its TEARDOWN, its connection closing, or another one taking its place.
+void ap_session_end(ap_conn *c, const char *how);
 void ap_handle(ap_conn *c, const ap_req *req, ap_resp *res);

@@ -43,11 +43,12 @@ void ap_deviceid(char out[18]) {
 
 static void init_strings(void) {
   for (int i = 0; i < 32; i++) snprintf(pk_hex + 2 * i, 3, "%02x", ap_pk[i]);
-  snprintf(features, sizeof features, "0x%X,0x%X", (unsigned)(AP_FEATURES & 0xFFFFFFFF), (unsigned)(AP_FEATURES >> 32));
+  snprintf(features, sizeof features, "0x%X,0x%X", (unsigned)(ap_features() & 0xFFFFFFFF), (unsigned)(ap_features() >> 32));
   ap_deviceid(deviceid);
 }
 
 size_t ap_txt_record(bool airplay, uint8_t *out, size_t cap) {
+  if (!airplay && ap_cfg.no_audio) return 0;  // its codecs, for a service that is not there
   size_t n, o = 0;
   const kv *t = airplay ? airplay_txt(&n) : raop_txt(&n);
   init_strings();
@@ -82,13 +83,10 @@ bool ap_mdns_start(void) {
   mdns_instance_name_set(ap_cfg.name);
   const kv *a = airplay_txt(&n);
   bool ok = add_service(ap_cfg.name, "_airplay", a, n);
-#ifdef NO_AIRPLAY_AUDIO
-  return ok;
-#else
+  if (ap_cfg.no_audio) return ok;  // _raop is the audio service
   char raop_name[96];
   const uint8_t *m = ap_cfg.hwaddr;
   snprintf(raop_name, sizeof raop_name, "%02X%02X%02X%02X%02X%02X@%s", m[0], m[1], m[2], m[3], m[4], m[5], ap_cfg.name);
   const kv *r = raop_txt(&n);
   return add_service(raop_name, "_raop", r, n) && ok;
-#endif
 }

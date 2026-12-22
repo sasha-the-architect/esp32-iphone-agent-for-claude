@@ -177,6 +177,7 @@ void fleet_log_line(fleet *f, const char *line) {
 // ---- state ----
 
 bool fleet_busy(const fleet *f) { return f->state != FLEET_NONE; }
+bool fleet_running(const fleet *f) { return f->kind == FLEET_CMD_RUN && f->state == FLEET_RUNNING; }
 
 bool fleet_ready(const fleet *f, uint32_t now, const char **why) {
   const char *w = NULL;
