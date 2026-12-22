@@ -14,6 +14,7 @@
 #include "../hid_bridge/src/hid/arbiter.h"
 #include "../hid_bridge/src/hid/pace.h"
 #include "../hid_bridge/src/hid/type_budget.h"
+#include "../hid_bridge/src/hid/click_guard.h"
 #include "../hid_bridge/src/log/logring.h"
 #include "mdns.h"  // stubs/: the host stand-in for ESP-IDF mdns
 #include "../hid_bridge/src/airplay/ap_internal.h"
@@ -487,6 +488,28 @@ static void test_mdns(void) {
   CHECK(o == len && entries == a->n && !memcmp(rec + 1, "deviceid=7C:3E:01:02:AB:CD", 26));
   size_t cut = ap_txt_record(true, rec, 40);
   CHECK(cut <= 40 && cut == 1u + rec[0]);  // only the first entry (28 bytes) fits
+
+  // With audio, exactly what every image before fleet link v14 advertised.
+  CHECK(!strcmp(txt_value(a, "features"), "0x5A7FFEE6,0x0"));
+  mdns_stub_service was = *a;
+  uint8_t was_rec[512];
+  size_t was_len = ap_txt_record(true, was_rec, sizeof was_rec);
+
+  // `apaudio off`: no audio service, no RAOP record, bits 9-11, 18-21 and 30 clear, everything else as it was.
+  ap_cfg.no_audio = true;
+  CHECK(ap_mdns_start() && mdns_stub_count == 1 && !strcmp(a->type, "_airplay") && !strcmp(a->instance, "ESP32 Agent"));
+  CHECK(!strcmp(txt_value(a, "features"), "0x1A43F0E6,0x0"));
+  CHECK((ap_features() ^ AP_FEATURES_ALL) == (1ull << 9 | 1ull << 10 | 1ull << 11 | 1ull << 18 | 1ull << 19 |
+                                              1ull << 20 | 1ull << 21 | 1ull << 30));
+  CHECK(a->n == was.n && a->port == was.port);
+  for (size_t i = 0; i < a->n && i < was.n; i++)
+    CHECK(!strcmp(a->keys[i], was.keys[i]) && (!strcmp(a->keys[i], "features") || !strcmp(a->values[i], was.values[i])));
+  CHECK(ap_txt_record(false, rec, sizeof rec) == 0);
+  CHECK(ap_txt_record(true, rec, sizeof rec) == was_len && memcmp(rec, was_rec, was_len));
+
+  ap_cfg.no_audio = false;  // and back
+  CHECK(ap_mdns_start() && mdns_stub_count == 2);
+  CHECK(ap_txt_record(true, rec, sizeof rec) == was_len && !memcmp(rec, was_rec, was_len));
 }
 
 // Encrypt like the sender (CBC over the whole blocks, fresh IV per packet, tail in the clear) and decrypt back.
@@ -1228,7 +1251,234 @@ static void test_sw_face(void) {
   CHECK(p.mood == SW_IDLE);
 }
 
+// ---- the click guard (src/hid/click_guard.c) ----
+
+static int guard_after(const char *line, const char *cmd) {  // a fresh guard, one log line, then a command
+  click_guard g = {0};
+  click_guard_line(&g, line, 1000);
+  return click_guard_command(&g, cmd, CLICK_GUARD_ON, true, 1100);
+}
+
+static void test_click_guard_real_taps(void) {  // the three taps that ended mirroring, from PB5's logs
+  CHECK(guard_after("tap (0.388, 0.735): pointer from -16 661 to 91 605", "click") == CLICK_GUARD_BLOCK);
+  CHECK(guard_after("tap (0.430, 0.735): pointer from unknown to 105 605", "click") == CLICK_GUARD_BLOCK);
+  CHECK(guard_after("tap (0.469, 0.735): pointer from 130 139 to 119 605", "click") == CLICK_GUARD_BLOCK);
+  // The first one line by line, as the app sent them.
+  click_guard g = {0};
+  click_guard_line(&g, "step: tap \"iPhone Speaker\" -> at(x: 388, y: 735)", 13389);
+  CHECK(g.armed && g.named && g.named_x == 388 && g.named_y == 735);
+  click_guard_line(&g, "tap: AssistiveTouch button check took 29 ms", 13421);
+  click_guard_line(&g, "cmd #638399 move 109 -57 \xe2\x86\x92 ok  (359 ms)", 13782);
+  CHECK(click_guard_command(&g, "move 109 -57", CLICK_GUARD_ON, true, 13500) == CLICK_GUARD_PASS);
+  click_guard_line(&g, "tap (0.388, 0.735): pointer from -16 661 to 91 605", 13783);
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_ON, true, 13787) == CLICK_GUARD_BLOCK);
+  // Harmless taps from the same logs, the bar's arrow among them.
+  CHECK(guard_after("tap (0.570, 0.760): pointer from 131 175 to 158 624", "click") == CLICK_GUARD_PASS);
+  CHECK(guard_after("tap (0.922, 0.505): pointer from 131 174 to 283 434", "click") == CLICK_GUARD_PASS);
+  CHECK(guard_after("tap (0.735, 0.100): pointer from 1 1 to 2 2", "click") == CLICK_GUARD_PASS);  // x, not y
+}
+
+static void test_click_guard_band(void) {
+  const struct { const char *y; bool in; } at[] = {
+    {"0.724", false}, {"0.725", true}, {"0.735", true}, {"0.745", true}, {"0.746", false}, {"1.735", false}, {"-0.735", false}};
+  for (size_t i = 0; i < sizeof at / sizeof *at; i++) {
+    char line[80];
+    snprintf(line, sizeof line, "tap (0.500, %s): pointer from 1 2 to 3 4", at[i].y);
+    CHECK(guard_after(line, "click") == (at[i].in ? CLICK_GUARD_BLOCK : CLICK_GUARD_PASS));
+  }
+  // The step's own form, in thousandths of the screen, with and without the app's words after it.
+  CHECK(guard_after("step: tap \"PB5 0199\" -> at(x: 388, y: 725)", "click") == CLICK_GUARD_BLOCK);
+  CHECK(guard_after("step: tap \"PB5 0199\" -> at(x: 388, y: 745) from the look's lines", "click") == CLICK_GUARD_BLOCK);
+  CHECK(guard_after("step: tap \"PB5 0199\" -> at(x: 388, y: 724)", "click") == CLICK_GUARD_PASS);
+  CHECK(guard_after("step: tap \"PB5 0199\" -> at(x: 388, y: 746)", "click") == CLICK_GUARD_PASS);
+}
+
+static void test_click_guard_name(void) {
+  CHECK(guard_after("step: tap \"IPHONE speaker\" -> at(x: 1, y: 2)", "click") == CLICK_GUARD_BLOCK);
+  CHECK(guard_after("the list shows iPhone Speaker", "click") == CLICK_GUARD_BLOCK);
+  CHECK(guard_after("iPhone Speake", "click") == CLICK_GUARD_PASS && guard_after("iPhone  Speaker", "click") == CLICK_GUARD_PASS);
+  // The row somewhere else (a list with more devices): the step's own tap keeps it armed, any other ends it.
+  click_guard g = {0};
+  click_guard_line(&g, "step: tap \"iPhone Speaker\" -> at(x: 388, y: 610)", 0);
+  click_guard_line(&g, "tap (0.389, 0.609): pointer from 1 2 to 3 4", 500);
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_ON, true, 510) == CLICK_GUARD_BLOCK);
+  click_guard_line(&g, "tap (0.388, 0.613): pointer from 1 2 to 3 4", 600);
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_ON, true, 610) == CLICK_GUARD_PASS);
+  click_guard_line(&g, "tap (0.388, 0.610): pointer from 1 2 to 3 4", 700);  // disarmed: the name is forgotten
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_ON, true, 710) == CLICK_GUARD_PASS);
+  // The board's own line comes back through the app's log: it must not arm the guard again.
+  g = (click_guard){0};
+  click_guard_line(&g, "step: tap \"iPhone Speaker\" -> at(x: 388, y: 735)", 0);
+  char echo[120];
+  snprintf(echo, sizeof echo, "board: guard: would block click (%s)", g.reason);
+  CHECK(strlen(g.reason) > 0 && guard_after(echo, "click") == CLICK_GUARD_PASS);
+  click_guard_line(&g, "tap (0.388, 0.735): pointer from 1 2 to 3 4", 0);
+  snprintf(echo, sizeof echo, "board: guard: would block click (%s)", g.reason);
+  CHECK(guard_after(echo, "click") == CLICK_GUARD_PASS);
+}
+
+static void test_click_guard_disarm(void) {
+  const char *hit = "tap (0.388, 0.735): pointer from 1 2 to 3 4";
+  const char *others[] = {"tap (0.500, 0.300): pointer from 1 2 to 3 4", "tap (0.5", "step: tap \"Post\" -> at(x: 500, y: 300)",
+                          "long press (0.500, 0.735)", "press and drag (0.900, 0.500) to (0.900, 0.700)"};
+  for (size_t i = 0; i < sizeof others / sizeof *others; i++) {
+    click_guard g = {0};
+    click_guard_line(&g, hit, 0);
+    click_guard_line(&g, others[i], 10);
+    CHECK(click_guard_command(&g, "click", CLICK_GUARD_ON, true, 20) == CLICK_GUARD_PASS);
+  }
+  // By time, from the line; also when the clock comes round.
+  click_guard g = {0};
+  uint32_t t = 0xffffff00u;
+  click_guard_line(&g, hit, t);
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_ON, true, t + CLICK_GUARD_MS - 1) == CLICK_GUARD_BLOCK);
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_ON, true, t + CLICK_GUARD_MS) == CLICK_GUARD_PASS && !g.armed);
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_ON, true, t) == CLICK_GUARD_PASS);  // and not again
+  // Lines in between that are no taps change nothing.
+  click_guard_line(&g, hit, 0);
+  click_guard_line(&g, "tap again: one more click where the pointer is", 900);
+  click_guard_line(&g, "step 176: tap x=469 y=735", 950);
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_ON, true, 1000) == CLICK_GUARD_BLOCK);
+}
+
+// The app's "tap again" has no tap line of its own and can come long after the tap (18 s: PB5, 2026-12-21T21:23:23Z).
+static void test_click_guard_again(void) {
+  const char *hit = "tap (0.388, 0.735): pointer from 1 2 to 91 605";
+  const char *again = "tap again: one more press with a slide where the pointer is";
+  click_guard g = {0};
+  click_guard_line(&g, hit, 0);
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_ON, true, 1) == CLICK_GUARD_BLOCK);
+  CHECK(click_guard_command(&g, "move 12 0", CLICK_GUARD_ON, true, 1400) == CLICK_GUARD_PASS);
+  CHECK(click_guard_command(&g, "move -12 0", CLICK_GUARD_ON, true, 16800) == CLICK_GUARD_PASS && !g.armed);
+  click_guard_line(&g, again, 18000);
+  CHECK(click_guard_command(&g, "press", CLICK_GUARD_ON, true, 18001) == CLICK_GUARD_BLOCK);
+  CHECK(!strcmp(g.reason, "tap at 388 735 of 1000"));
+  CHECK(click_guard_command(&g, "press", CLICK_GUARD_ON, true, 18000 + CLICK_GUARD_MS) == CLICK_GUARD_PASS);  // 5 s again
+  click_guard_line(&g, "tap again: one more click where the pointer is", 40000);
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_ON, true, 40001) == CLICK_GUARD_BLOCK);
+  // Only of a tap that matched, and only while the last one.
+  CHECK(guard_after(again, "press") == CLICK_GUARD_PASS);
+  const char *others[] = {"tap (0.500, 0.300): pointer from 1 2 to 3 4", "step: tap \"Post\" -> at(x: 500, y: 300)",
+                          "step: tap \"PB5\" -> at(x: 500, y: 735)",  // on its way there: not on the spot yet
+                          "long press (0.500, 0.735)", "press and drag (0.900, 0.500) to (0.900, 0.700)"};
+  for (size_t i = 0; i < sizeof others / sizeof *others; i++) {
+    g = (click_guard){0};
+    click_guard_line(&g, hit, 0);
+    click_guard_line(&g, others[i], 10);
+    click_guard_line(&g, again, 10000);
+    CHECK(click_guard_command(&g, "press", CLICK_GUARD_ON, true, 10001) == CLICK_GUARD_PASS);
+  }
+  // Nor once the pointer went elsewhere, its tap line lost.
+  g = (click_guard){0};
+  click_guard_line(&g, hit, 0);
+  click_guard_command(&g, "move 100 -300", CLICK_GUARD_ON, true, 8000);
+  click_guard_line(&g, again, 9000);
+  CHECK(click_guard_command(&g, "press", CLICK_GUARD_ON, true, 9001) == CLICK_GUARD_PASS);
+}
+
+// Commands between the tap line and the next press, all by 1000 ms: does the guard still hold the press back?
+static int guard_moves(const char *line, const char *const *cmds, const char *press) {
+  click_guard g = {0};
+  click_guard_line(&g, line, 0);
+  for (uint32_t t = 100; *cmds; cmds++, t += 100) click_guard_command(&g, *cmds, CLICK_GUARD_ON, true, t);
+  return click_guard_command(&g, press, CLICK_GUARD_ON, true, 1000);
+}
+
+static void test_click_guard_moved(void) {
+  const char *hit = "tap (0.500, 0.735): pointer from 1 2 to 189 605";
+  const char *step = "step: tap \"iPhone Speaker\" -> at(x: 388, y: 735)";
+#define MOVES(...) (const char *const[]){__VA_ARGS__, NULL}
+  // Another place, its own tap line dropped by the relay.
+  CHECK(guard_moves(hit, MOVES("click", "move 100 -300"), "click") == CLICK_GUARD_PASS);
+  CHECK(guard_moves(hit, MOVES("click", "move 0 -21"), "press") == CLICK_GUARD_PASS);
+  CHECK(guard_moves(hit, MOVES("move 15 0", "move 15 0 8"), "press") == CLICK_GUARD_PASS);  // they add up
+  CHECK(guard_moves(hit, MOVES("home"), "press") == CLICK_GUARD_PASS);
+  CHECK(guard_moves(hit, MOVES("home down", "move 5 5"), "press") == CLICK_GUARD_PASS);
+  CHECK(guard_moves(hit, MOVES("flick 0 -400 40"), "press") == CLICK_GUARD_PASS);
+  CHECK(guard_moves(hit, MOVES("move"), "press") == CLICK_GUARD_PASS);  // not understood: a doubt
+  // The app looking for its pointer (an iPad's wiggle is wider), and the slide of its press again: still there.
+  CHECK(guard_moves(hit, MOVES("click", "move 12 0", "move -12 0"), "press") == CLICK_GUARD_BLOCK);
+  CHECK(guard_moves(hit, MOVES("click", "move 24 0", "move -24 0"), "press") == CLICK_GUARD_BLOCK);
+  CHECK(guard_moves(hit, MOVES("press", "move 0 3", "move 0 -3", "release"), "press") == CLICK_GUARD_BLOCK);
+  CHECK(guard_moves(hit, MOVES("move 0 20", "homescreen"), "press") == CLICK_GUARD_BLOCK);
+  // The absolute mouse: the tap line and `abs` count alike.
+  const char *abs = "tap (0.500, 0.735): pointer from unknown to 16384 24084";
+  CHECK(guard_moves(abs, MOVES("press", "abs 16384 24100", "abs 16384 24084", "release"), "press") == CLICK_GUARD_BLOCK);
+  CHECK(guard_moves(abs, MOVES("click", "abs 16384 9000"), "click") == CLICK_GUARD_PASS);
+  CHECK(guard_moves("tap (0.500, 0.735): pointer from 1 2 to unknown", MOVES("abs 1 2"), "click") == CLICK_GUARD_PASS);
+  // After a step's line the moves are the way to the tap ...
+  CHECK(guard_moves(step, MOVES("home down", "move 109 -57"), "click") == CLICK_GUARD_BLOCK);
+  // ... until its click, should the tap line be lost.
+  CHECK(guard_moves(step, MOVES("move 109 -57", "click", "move 100 -300"), "press") == CLICK_GUARD_PASS);
+  CHECK(guard_moves(step, MOVES("move 109 -57", "click", "move 12 0", "move -12 0"), "press") == CLICK_GUARD_BLOCK);
+#undef MOVES
+}
+
+// Lines with the row's name and no tap of it to come: the next swipe's press is not the tap's.
+static void test_click_guard_no_tap(void) {
+  const char *none[] = {"step 204: tap text=\"iPhone Speaker\" x=388 y=735", "step: tap \"iPhone Speaker\" -> none",
+                        "step: tap \"iPhone Speaker\" -> several([\"iPhone Speaker\", \"iPhone Speaker\"])",
+                        "step: tap \"iPhone Speaker\" -> at(x: 388", "step: tap \"iPhone Speaker",
+                        "step: tap not sent, no \"iPhone Speaker\" there"};
+  for (size_t i = 0; i < sizeof none / sizeof *none; i++) CHECK(guard_after(none[i], "press") == CLICK_GUARD_PASS);
+  // As sent on 2026-12-21: the record of the step does not hold the guard for longer.
+  click_guard g = {0};
+  click_guard_line(&g, "tap (0.388, 0.735): pointer from -16 661 to 91 605", 0);
+  click_guard_line(&g, none[0], 2100);
+  CHECK(click_guard_command(&g, "press", CLICK_GUARD_ON, true, 4100) == CLICK_GUARD_BLOCK);
+  CHECK(click_guard_command(&g, "press", CLICK_GUARD_ON, true, 5100) == CLICK_GUARD_PASS);
+}
+
+static void test_click_guard_modes(void) {
+  click_guard g = {0};
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_ON, true, 0) == CLICK_GUARD_PASS);  // never armed
+  click_guard_line(&g, "tap (0.388, 0.735): pointer from 1 2 to 3 4", 0);
+  CHECK(!strcmp(g.reason, "tap at 388 735 of 1000"));
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_OFF, true, 1) == CLICK_GUARD_PASS);
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_LOG, true, 1) == CLICK_GUARD_WOULD);
+  CHECK(click_guard_command(&g, "click", 7, true, 1) == CLICK_GUARD_PASS);  // a mode it does not know
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_ON, false, 1) == CLICK_GUARD_PASS);  // no fleet run
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_LOG, false, 1) == CLICK_GUARD_PASS);
+  // The app's retries: a click again, then a press with a slide. The release always goes through.
+  CHECK(click_guard_command(&g, "click", CLICK_GUARD_ON, true, 1) == CLICK_GUARD_BLOCK);
+  CHECK(click_guard_command(&g, "press", CLICK_GUARD_ON, true, 1500) == CLICK_GUARD_BLOCK);
+  CHECK(click_guard_command(&g, "move 0 3", CLICK_GUARD_ON, true, 1600) == CLICK_GUARD_PASS);
+  CHECK(click_guard_command(&g, "release", CLICK_GUARD_ON, true, 1800) == CLICK_GUARD_PASS);
+  const char *other[] = {"press_for 500", "clicks", "flick 0 -400", "ping", "", "log click", "type click"};
+  for (size_t i = 0; i < sizeof other / sizeof *other; i++)
+    CHECK(click_guard_command(&g, other[i], CLICK_GUARD_ON, true, 1900) == CLICK_GUARD_PASS);
+  CHECK(click_guard_mode_parse("off") == CLICK_GUARD_OFF && click_guard_mode_parse("log") == CLICK_GUARD_LOG);
+  CHECK(click_guard_mode_parse("on") == CLICK_GUARD_ON && click_guard_mode_parse("") == -1 && click_guard_mode_parse("ON") == -1);
+  CHECK(!strcmp(click_guard_mode_name(CLICK_GUARD_LOG), "log"));
+}
+
+static void test_click_guard_malformed(void) {
+  const char *bad[] = {
+    "", "tap", "tap (", "tap (0.388", "tap (0.388, ", "tap (0.388, 0.735", "tap (0.388, 0.735)", "tap (0.388, 0.735):",
+    "tap (0.388,0.735): pointer from 1 2 to 3 4", "tap (0.388, 0.7350): pointer from 1 2 to 3 4",
+    "tap (0.388, 0.73): pointer from 1 2 to 3 4", "tap (0,388, 0,735): pointer from 1 2 to 3 4",
+    "tap (nan, 0.735): pointer from 1 2 to 3 4", "tap (0.388, 99999990.735): pointer from 1 2 to 3 4",
+    " tap (0.388, 0.735): pointer from 1 2 to 3 4", "TAP (0.388, 0.735): pointer from 1 2 to 3 4",
+    "tap (0.388, 0.735): the AssistiveTouch button is there (0.390, 0.730); dragged to (0.900, 0.300) first",
+    "step: tap \"Post\" -> at(x: 388, y: 735", "step: tap \"Post\" -> at(x: , y: 735)", "step: tap \"Post\" -> missing",
+    "step: tap \"Post", "step: tap 388, 735 opened the AssistiveTouch menu; closing it", "step 176: tap x=469 y=735",
+    "aim (0.430, 0.735): pointer not found"};
+  for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+    if (guard_after(bad[i], "click") != CLICK_GUARD_PASS) printf("armed by: %s\n", bad[i]);
+    CHECK(guard_after(bad[i], "click") == CLICK_GUARD_PASS);
+  }
+}
+
 int main(void) {
+  test_click_guard_real_taps();
+  test_click_guard_band();
+  test_click_guard_name();
+  test_click_guard_disarm();
+  test_click_guard_again();
+  test_click_guard_moved();
+  test_click_guard_no_tap();
+  test_click_guard_modes();
+  test_click_guard_malformed();
   test_sw_power();
   test_sw_warn();
   test_sw_elapsed();

@@ -140,6 +140,7 @@ void fleet_log_line(fleet *f, const char *line);              // `log <line>`: k
 // and nothing runs. why (optional) gets the reason when not.
 bool fleet_ready(const fleet *f, uint32_t now, const char **why);
 bool fleet_busy(const fleet *f);  // a command is being worked on (until fleet_take_report hands over its end)
+bool fleet_running(const fleet *f);  // the app runs one of the command's intents now (the click guard's "a run")
 
 // Parse one command object from the server ({"id","command_type","payload"}, the dashboard's
 // GET /api/v1/esp32/fleet/commands). False: not even an id (nothing to ack).

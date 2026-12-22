@@ -22,3 +22,8 @@ bool fleet_app_line(const String &cmd, const String &arg, String &reply);
 // The app's `log <line>` (its redacted debug log): the newest 2 KB are kept while a fleet run goes, and a failed
 // run's result carries them ("log"). Nothing is kept otherwise.
 void fleet_app_log(const char *line);
+// A dashboard intent runs on the phone now (src/fleet/fleet.h, fleet_running): the click guard works only then.
+bool fleet_run_going();
+// Nothing of a dashboard console command is left to do or to tell the server. `reboot` waits for it: a board that
+// went away before the ack would leave the command open on the dashboard.
+bool fleet_console_told();

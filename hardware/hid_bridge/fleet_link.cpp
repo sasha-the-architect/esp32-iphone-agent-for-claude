@@ -28,7 +28,7 @@
 #include <esp_ota_ops.h>
 #include "src/fleet/fleet.h"
 
-#define FLEET_LINK_VERSION "13"
+#define FLEET_LINK_VERSION "14"
 // hid_bridge.ino: the board's own command handler (the app's, the CLI's and USB serial's lines) and its status.
 String board(const String &line, const String &id, char who);
 String statusJson(bool full, char who);
@@ -348,7 +348,7 @@ struct Ack {
   char *result;  // RESULT_CAP, PSRAM
 };
 static Ack acks[4];
-static int ackCount;
+static int ackCount;  // the task's; loop() only looks at it (fleet_console_told)
 
 static void queueAck(const char *id, const char *status, const char *result) {
   if (ackCount && !strcmp(acks[ackCount - 1].id, id) && !strcmp(acks[ackCount - 1].status, "running")) ackCount--;
@@ -771,6 +771,18 @@ void fleet_app_log(const char *line) {
   fleet_log_line(core, line);
 }
 
+bool fleet_run_going() {
+  if (!fleet_active()) return false;
+  Lock l;
+  return fleet_running(core);
+}
+
+bool fleet_console_told() {
+  if (!fleet_active()) return true;
+  Lock l;  // the task takes a report and queues its ack under it
+  return !(fleet_busy(core) && core->kind == FLEET_CMD_BOARD) && !ackCount;
+}
+
 String fleet_command(const String &arg) {
   if (!core) return "err fleet link not running (no memory)";
   if (!arg.length()) {
@@ -866,4 +878,6 @@ bool board_fleet_identity() { return false; }
 String fleet_command(const String &) { return "err the fleet link is in the default (USB+BLE) image only"; }
 bool fleet_app_line(const String &, const String &, String &) { return false; }
 void fleet_app_log(const char *) {}
+bool fleet_run_going() { return false; }
+bool fleet_console_told() { return true; }
 #endif

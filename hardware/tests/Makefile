@@ -6,12 +6,13 @@ CFLAGS = -std=c11 -Wall -Wextra -g -fsanitize=address,undefined
 BREW := $(shell brew --prefix 2>/dev/null)
 MBEDTLS := $(firstword $(wildcard $(BREW)/opt/mbedtls@3 $(BREW)/opt/mbedtls) /usr)
 
-test: test_main.c $(SRC)/bplist/bplist.c $(SRC)/video/gop.c $(SRC)/airplay/keystream.c $(SRC)/cli/cli_proto.c $(SRC)/hid/arbiter.c $(SRC)/hid/pace.c $(SRC)/log/logring.c $(SRC)/airplay/mdns.c $(SRC)/airplay/audio.c $(SRC)/heard/heard.c $(SRC)/net/lan_lock.c $(SRC)/ui/sw_model.c $(SRC)/ui/sw_face.c $(SRC)/ui/sw_text.c $(SRC)/ui/ima_adpcm.c $(SRC)/ui/sw_power.c $(SRC)/ui/sw_warn.c
+test: test_main.c $(SRC)/bplist/bplist.c $(SRC)/video/gop.c $(SRC)/airplay/keystream.c $(SRC)/cli/cli_proto.c $(SRC)/hid/arbiter.c $(SRC)/hid/pace.c $(SRC)/hid/click_guard.c $(SRC)/log/logring.c $(SRC)/airplay/mdns.c $(SRC)/airplay/audio.c $(SRC)/heard/heard.c $(SRC)/net/lan_lock.c $(SRC)/ui/sw_model.c $(SRC)/ui/sw_face.c $(SRC)/ui/sw_text.c $(SRC)/ui/ima_adpcm.c $(SRC)/ui/sw_power.c $(SRC)/ui/sw_warn.c
 	$(CC) $(CFLAGS) -Istubs -I$(MBEDTLS)/include -o $@ $^ -L$(MBEDTLS)/lib -lmbedcrypto -lm
 	./test
 	$(MAKE) fleet
 	$(MAKE) gopread
 	$(MAKE) livebatch
+	$(MAKE) airplay
 
 # The fleet link's state machine (src/fleet): needs cJSON (apt libcjson-dev, brew cjson); ESP-IDF has its own.
 CJSON := $(firstword $(wildcard $(BREW)/opt/cjson) /usr)
@@ -29,10 +30,15 @@ livebatch: test_live_batch.c $(SRC)/video/live_batch.c $(SRC)/video/gop_read.c $
 	$(CC) $(CFLAGS) -o test_live_batch $^
 	./test_live_batch
 
-clean:
-	rm -f test test_fleet test_gop_read test_live_batch
+# The AirPlay receiver's answers (src/airplay/handlers.c): GET /info with audio on and off, a session's log lines
+airplay: test_airplay.c $(SRC)/airplay/handlers.c $(SRC)/airplay/mdns.c $(SRC)/bplist/bplist.c
+	$(CC) $(CFLAGS) -Wno-unused-parameter -Istubs -o test_airplay $^
+	./test_airplay
 
-.PHONY: clean fleet gopread livebatch
+clean:
+	rm -f test test_fleet test_gop_read test_live_batch test_airplay
+
+.PHONY: clean fleet gopread livebatch airplay
 
 .PHONY: check-hid
 check-hid:
