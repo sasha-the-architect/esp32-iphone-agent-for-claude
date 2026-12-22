@@ -22,6 +22,13 @@ static void ready(fleet *f, uint32_t now) {
   CHECK(fleet_ui_line(f, IDLE, now));
 }
 
+// The app's idle `ui` line every 5 s from `from` up to (not at) `to`, as a live app repeats it: the settle
+// (FLEET_SETTLE_MS) is longer than SW_STALE_MS, so a test that waits it out must keep the app sending. Lines and
+// ticks must go in time order: a tick before the last line's time reads the app as long gone.
+static void live_idle(fleet *f, uint32_t from, uint32_t to) {
+  for (uint32_t t = from; t < to; t += 5000) CHECK(fleet_ui_line(f, IDLE, t));
+}
+
 static void cmd(fleet_cmd *c, const char *json) { CHECK(fleet_parse_command(json, c)); }
 
 static void test_parse(void) {
@@ -119,13 +126,15 @@ static void test_series_and_failure(void) {
   fleet_ui_line(&f, IDLE, 400);
   // ... and settled: idle since the finish line at 200, without a break, for FLEET_SETTLE_MS.
   CHECK(!fleet_tick(&f, 200 + FLEET_GAP_MS, line, sizeof line));
+  live_idle(&f, 5400, 200 + FLEET_SETTLE_MS);
   CHECK(!fleet_tick(&f, 200 + FLEET_SETTLE_MS - 1, line, sizeof line));
   CHECK(fleet_tick(&f, 200 + FLEET_SETTLE_MS, line, sizeof line) && !strcmp(line, "btn run 2"));
-  fleet_ui_line(&f, RUN, 8500);
-  fleet_ui_line(&f, FAIL, 8600);
-  fleet_tick(&f, 8600 + FLEET_ANSWER_MS, line, sizeof line);
-  fleet_take_report(&f, 12000, st, sizeof st, res, sizeof res);  // the running one first
-  CHECK(fleet_take_report(&f, 12000, st, sizeof st, res, sizeof res) || !strcmp(st, "failed"));
+  uint32_t p = 200 + FLEET_SETTLE_MS;  // pressed
+  fleet_ui_line(&f, RUN, p + 300);
+  fleet_ui_line(&f, FAIL, p + 400);
+  fleet_tick(&f, p + 400 + FLEET_ANSWER_MS, line, sizeof line);
+  fleet_take_report(&f, p + 3800, st, sizeof st, res, sizeof res);  // the running one first
+  CHECK(fleet_take_report(&f, p + 3800, st, sizeof st, res, sizeof res) || !strcmp(st, "failed"));
   CHECK(!strcmp(st, "failed") && strstr(res, "\"status\":\"skipped\"") && strstr(res, "reported the task failed"));
   CHECK(!fleet_busy(&f));
 
@@ -137,7 +146,7 @@ static void test_series_and_failure(void) {
   CHECK(strstr(f.items[0].error, "not among") && strstr(f.items[0].error, "'Morning feed'"));
   CHECK(!fleet_tick(&f, 1, line, sizeof line));  // the gap between intents
   CHECK(!fleet_tick(&f, FLEET_GAP_MS, line, sizeof line));  // idle since 0, not settled yet
-  fleet_ui_line(&f, IDLE, 5000);
+  live_idle(&f, 5000, FLEET_SETTLE_MS);
   CHECK(fleet_tick(&f, FLEET_SETTLE_MS, line, sizeof line) && !strcmp(line, "btn run 0"));
 }
 
@@ -708,8 +717,9 @@ static void test_settle(void) {
   CHECK(!fleet_tick(&f, 3600, line, sizeof line));
   fleet_ui_line(&f, IDLE, 4000);
   CHECK(fleet_picks_line(&f, "[\"Morning feed\",\"Post draft\",\"Like 5 posts\"]") == 3);
+  live_idle(&f, 9000, 1000 + FLEET_SETTLE_MS);
   CHECK(!fleet_tick(&f, 1000 + FLEET_SETTLE_MS, line, sizeof line));  // idle since 4000 only
-  fleet_ui_line(&f, IDLE, 9000);
+  live_idle(&f, 1000 + FLEET_SETTLE_MS, 4000 + FLEET_SETTLE_MS);
   CHECK(!fleet_tick(&f, 4000 + FLEET_SETTLE_MS - 1, line, sizeof line));
   CHECK(fleet_tick(&f, 4000 + FLEET_SETTLE_MS, line, sizeof line) && !strcmp(line, "btn run 1"));
 
@@ -722,9 +732,9 @@ static void test_settle(void) {
   fleet_ui_line(&f, DONE, 1000);
   fleet_ui_line(&f, IDLE, 2000);
   fleet_ui_line(&f, RUN, 6000);
-  fleet_ui_line(&f, IDLE, 7000);
+  live_idle(&f, 7000, 1000 + FLEET_SETTLE_MS);
   CHECK(!fleet_tick(&f, 1000 + FLEET_SETTLE_MS, line, sizeof line));
-  fleet_ui_line(&f, IDLE, 12000);
+  live_idle(&f, 1000 + FLEET_SETTLE_MS, 7000 + FLEET_SETTLE_MS);
   CHECK(!fleet_tick(&f, 7000 + FLEET_SETTLE_MS - 1, line, sizeof line));
   CHECK(fleet_tick(&f, 7000 + FLEET_SETTLE_MS, line, sizeof line) && !strcmp(line, "btn run 1"));
 
@@ -738,6 +748,7 @@ static void test_settle(void) {
   fleet_ui_line(&f, DONE, 1000);
   fleet_ui_line(&f, IDLE, 1000 + SW_STALE_MS + 2000);
   uint32_t back = 1000 + SW_STALE_MS + 2000;
+  live_idle(&f, back + 5000, back + FLEET_SETTLE_MS);
   CHECK(!fleet_tick(&f, back + FLEET_SETTLE_MS - 1, line, sizeof line));
   CHECK(fleet_tick(&f, back + FLEET_SETTLE_MS, line, sizeof line) && !strcmp(line, "btn run 1"));
 
@@ -768,18 +779,19 @@ static void test_settle(void) {
   CHECK(fleet_take_report(&f, 3500, st, sizeof st, res, sizeof res) && !strcmp(st, "success") && !fleet_busy(&f));
   fleet_start(&f, &c, 3600, err, sizeof err);
   CHECK(!fleet_tick(&f, 3600, line, sizeof line));
-  fleet_ui_line(&f, IDLE, 6000);
+  live_idle(&f, 6000, 1000 + FLEET_SETTLE_MS);
   CHECK(!fleet_tick(&f, 1000 + FLEET_SETTLE_MS - 1, line, sizeof line));
   CHECK(fleet_tick(&f, 1000 + FLEET_SETTLE_MS, line, sizeof line) && !strcmp(line, "btn run 0"));
-  fleet_ui_line(&f, RUN, 9500);
-  fleet_ui_line(&f, DONE, 10000);
-  fleet_tick(&f, 10000 + FLEET_ANSWER_MS, line, sizeof line);
-  CHECK(fleet_take_report(&f, 12500, st, sizeof st, res, sizeof res) && !strcmp(st, "success"));
+  uint32_t p = 1000 + FLEET_SETTLE_MS, end = p + 3500;  // pressed; the report
+  fleet_ui_line(&f, RUN, p + 500);
+  fleet_ui_line(&f, DONE, p + 1000);
+  fleet_tick(&f, p + 1000 + FLEET_ANSWER_MS, line, sizeof line);
+  CHECK(fleet_take_report(&f, end, st, sizeof st, res, sizeof res) && !strcmp(st, "success"));
   // A command that comes later than FLEET_SETTLE_MS after the last one ended goes at once.
-  fleet_ui_line(&f, RUN, 13000);  // the phone ran something of its own...
-  fleet_ui_line(&f, IDLE, 14000);
-  fleet_start(&f, &c, 12500 + FLEET_SETTLE_MS, err, sizeof err);  // ... and the app was idle again, ready
-  CHECK(fleet_tick(&f, 12500 + FLEET_SETTLE_MS, line, sizeof line) && !strcmp(line, "btn run 0"));
+  fleet_ui_line(&f, RUN, end + 500);  // the phone ran something of its own...
+  live_idle(&f, end + 1500, end + FLEET_SETTLE_MS);
+  fleet_start(&f, &c, end + FLEET_SETTLE_MS, err, sizeof err);  // ... and the app was idle again, ready
+  CHECK(fleet_tick(&f, end + FLEET_SETTLE_MS, line, sizeof line) && !strcmp(line, "btn run 0"));
 }
 
 // `btn run` that the app let go: pressed once more after FLEET_START_RETRY_MS, never twice, never when it ran.
@@ -873,7 +885,7 @@ static void test_a455ce19(void) {
   CHECK(strstr(why, "no run state"));
   fleet_ui_line(&f, IDLE, t + 2000);  // idle, but not yet taking runs
   CHECK(!fleet_tick(&f, t + FLEET_GAP_MS, line, sizeof line));  // v12 pressed here, and the press was let go
-  fleet_ui_line(&f, IDLE, t + 7000);
+  live_idle(&f, t + 7000, t + 2000 + FLEET_SETTLE_MS);
   CHECK(fleet_tick(&f, t + 2000 + FLEET_SETTLE_MS, line, sizeof line) && !strcmp(line, "btn run 0"));
   uint32_t pressed = t + 2000 + FLEET_SETTLE_MS;
   fleet_ui_line(&f, IDLE, pressed + 5000);  // let go again
