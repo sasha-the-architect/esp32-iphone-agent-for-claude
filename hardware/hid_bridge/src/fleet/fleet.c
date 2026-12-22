@@ -60,14 +60,26 @@ size_t fleet_json_str(char *out, size_t n, const char *s) {
 
 static void item_done(fleet *f, uint32_t now, bool ok, const char *error, const char *reason);
 
+// Whether the app has been linked and idle without a break, and since when (FLEET_SETTLE_MS). Any moment it is gone,
+// quiet or running starts the clock again.
+static void watch_calm(fleet *f, uint32_t now) {
+  if (!f->app || !sw_alive(&f->sw, now) || sw_running(&f->sw, now)) f->calm = false;
+  else if (!f->calm) {
+    f->calm = true;
+    f->calm_at = now;
+  }
+}
+
+static bool settled(const fleet *f, uint32_t now) { return f->calm && after(now, f->calm_at, FLEET_SETTLE_MS); }
+
 void fleet_link(fleet *f, bool app, bool hid, uint32_t now) {
-  (void)now;
   if (f->app && !app) {  // the app went: what it told us is gone with it
     sw_init(&f->sw);
     f->picks_known = false;
   }
   f->app = app;
   f->hid = hid;
+  watch_calm(f, now);
 }
 
 static bool active(const fleet *f) {
@@ -80,7 +92,9 @@ bool fleet_ui_line(fleet *f, const char *arg, uint32_t now) {
   sw_ui u;
   int r = sw_parse(arg, &u);
   if (r == SW_PARSE_BAD) return false;
+  if (!sw_alive(&f->sw, now)) f->calm = false;  // it had gone quiet since the last line: a break, even between ticks
   sw_apply(&f->sw, &u, r == SW_PARSE_OFF, now);
+  watch_calm(f, now);
   if (r == SW_PARSE_OFF) {
     if (f->state == FLEET_STARTING || f->state == FLEET_RUNNING) item_done(f, now, false, "the app stopped reporting the run (ui off)", "other");
     return true;
@@ -314,6 +328,8 @@ bool fleet_start(fleet *f, const fleet_cmd *c, uint32_t now, char *err, size_t n
   for (int i = 0; i < c->n; i++) copy(f->items[i].name, sizeof f->items[i].name, c->names[i]);
   f->stop_on_failure = c->stop_on_failure;
   f->timeout_ms = c->timeout_s * 1000u;
+  // The last command (a timed-out run's `btn stop`, a stop) may have left the app wrapping up: settle first then too.
+  f->settle = f->ended && !after(now, f->ended_at, FLEET_SETTLE_MS);
   f->log_len = 0;  // the app's log of this command only
   f->log[0] = 0;
   f->state = FLEET_WAIT_IDLE;
@@ -366,7 +382,22 @@ static bool say(char *out, size_t n, const char *line) {
   return true;
 }
 
+// The current intent's pick, by name, as the app offers it now; -1: it failed (not offered, or more than one).
+static int pick_or_fail(fleet *f, uint32_t now) {
+  fleet_item *it = cur(f);
+  char why[FLEET_ERR_MAX + 1];
+  int i = fleet_find_pick(f, it->name);
+  if (i >= 0) return i;
+  int o = snprintf(why, sizeof why, i == -2 ? "more than one quick intent is named '%s'" :
+                   "'%s' is not among the app's quick intents (its 5 newest):", it->name);
+  for (int k = 0; i == -1 && k < f->sw.ui.npicks && o < (int)sizeof why; k++)
+    o += snprintf(why + o, sizeof why - o, "%s '%s'", k ? "," : "", f->sw.ui.picks[k]);
+  item_done(f, now, false, why, i == -1 ? "not_offered" : "other");
+  return -1;
+}
+
 bool fleet_tick(fleet *f, uint32_t now, char *out, size_t n) {
+  watch_calm(f, now);
   if (f->send_stop) {
     f->send_stop = false;
     return say(out, n, "btn stop");
@@ -398,29 +429,37 @@ bool fleet_tick(fleet *f, uint32_t now, char *out, size_t n) {
     case FLEET_WAIT_IDLE: {
       if (!f->hid) { item_done(f, now, false, "the phone's Bluetooth pointer is not connected", "other"); return false; }
       if (f->cur > 0 && !after(now, f->at, FLEET_GAP_MS)) return false;
-      if (!sw_alive(&f->sw, now) || sw_running(&f->sw, now)) {
+      // f->at is when this wait began: FLEET_IDLE_WAIT_MS bounds all of it, the settle included.
+      bool unsettled = (f->cur > 0 || f->settle) && !settled(f, now);
+      if (!sw_alive(&f->sw, now) || sw_running(&f->sw, now) || unsettled) {
         if (after(now, f->at, FLEET_IDLE_WAIT_MS))
           item_done(f, now, false, sw_alive(&f->sw, now) ? "the phone stayed busy with another task" : "the iOS app sends no run state", "other");
         return false;
       }
-      int i = fleet_find_pick(f, it->name);
-      if (i < 0) {
-        int o = snprintf(why, sizeof why, i == -2 ? "more than one quick intent is named '%s'" :
-                         "'%s' is not among the app's quick intents (its 5 newest):", it->name);
-        for (int k = 0; i == -1 && k < f->sw.ui.npicks && o < (int)sizeof why; k++)
-          o += snprintf(why + o, sizeof why - o, "%s '%s'", k ? "," : "", f->sw.ui.picks[k]);
-        item_done(f, now, false, why, i == -1 ? "not_offered" : "other");
-        return false;
-      }
+      int i = pick_or_fail(f, now);
+      if (i < 0) return false;
       f->state = FLEET_STARTING;
       f->at = now;
+      f->resent = false;
       snprintf(out, n, "btn run %d", i);
       return true;
     }
     case FLEET_STARTING:
-      if (after(now, f->at, FLEET_START_MS))
+      if (after(now, f->at, FLEET_START_MS)) {
         item_done(f, now, false, "the app did not start it (it needs Screen Mirroring, a calibrated pointer and an AI "
                                  "model set up, and nothing else running)", "other");
+        return false;
+      }
+      // The app can let a press go while it still wraps up the last run: press once more. Any run line moves the job to
+      // FLEET_RUNNING, so here the app has not run anything since the press; and it must be idle now, since the app
+      // runs one task at a time.
+      if (!f->resent && after(now, f->at, FLEET_START_RETRY_MS) && sw_alive(&f->sw, now) && !sw_running(&f->sw, now)) {
+        int i = pick_or_fail(f, now);
+        if (i < 0) return false;
+        f->resent = true;
+        snprintf(out, n, "btn run %d", i);
+        return true;
+      }
       return false;
     case FLEET_RUNNING:
       if (after(now, it->started_at, f->timeout_ms)) {
@@ -583,6 +622,8 @@ bool fleet_take_report(fleet *f, uint32_t now, char *status, size_t sn, char *re
     else if (f->console_err) o = put(result, rn, o, ",\"error\":\"a line was refused or answered err\"");
     put(result, rn, o, "}");
     f->state = FLEET_NONE;
+    f->ended = true;
+    f->ended_at = now;
     return true;
   }
   bool ok = true;
@@ -610,7 +651,11 @@ bool fleet_take_report(fleet *f, uint32_t now, char *status, size_t sn, char *re
     }
   }
   put(result, rn, o, "}");
-  if (final) f->state = FLEET_NONE;
+  if (final) {
+    f->state = FLEET_NONE;
+    f->ended = true;
+    f->ended_at = now;
+  }
   return true;
 }
 
