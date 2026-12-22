@@ -109,6 +109,16 @@ Since v12 the board also logs every change of Screen Mirroring, `fleet: mirror: 
 `mirror`), and sends a heartbeat at once after it. The dashboard's link report (`app/stability.py`) reads the
 stretches without video from these lines.
 
+Since v13 the board gives the app time between runs. Right after a run the app says it is idle before it takes a new
+one (it still wraps up, and its `ui` lines may stop for a moment), and a `btn run` sent then was let go (PB5
+2026-12-22: the second of three intents failed "the app did not start it"). So between two intents of a series, and
+for a first intent within 20 s of the last command's end, `btn run` waits until the app has been linked, sending its
+state and running nothing for 20 s without a break (still at most 60 s in all, as before: then "the phone stayed busy
+with another task" or "the iOS app sends no run state"). And a `btn run` the app has not taken 15 s later, with the
+app idle, is sent once more; the intent still fails 30 s after the first press. A run that started is never pressed
+again. Between two intents of a series the board can now take up to about 90 s (the dashboard's overrun allowance
+counts 95 s per intent).
+
 `fleet` in the heartbeat:
 ```json
 {"ready":true,"app":1,"hid":1,"why":"","intents":["Morning feed","Post draft"],
@@ -139,7 +149,7 @@ Commands:
 | `command_type` | `payload` | What the board does |
 |---|---|---|
 | `run_intent` | `{"name":"Post draft","timeout_s":900}` | runs one saved intent |
-| `run_intents` | `{"names":["A","B"],"stop_on_failure":true,"timeout_s":900}` | runs them in order (3 s apart, each once the app is idle again); after a failure the rest are skipped unless `stop_on_failure` is false |
+| `run_intents` | `{"names":["A","B"],"stop_on_failure":true,"timeout_s":900}` | runs them in order (each once the app is idle again: since fleet link v13, idle without a break for 20 s); after a failure the rest are skipped unless `stop_on_failure` is false |
 | `stop` | `{}` | sends `btn stop` if the phone runs something |
 | `board` | `{"lines":["type hello","key enter"],"gap_ms":100}` | the dashboard's console: runs each line through the board's own command handler (as from the app), one at a time, and acks every reply (`{"replies":[{"line","reply"}]}`). At most 20 lines of 200 bytes; lines that could cut the board off (`fleet …`, `net …`, `hidmode`/`ptrmode …`, `unpair`, `ota`, `snap`/`bench`/`stream`) are refused. `wait MS` (at most 30000) pauses there without a board command: a routine's steps (the dashboard's Restart mirroring) |
 | `snap` | `{}` | a picture of the screen: uploads the stored Screen Mirroring video (below) |

@@ -32,6 +32,16 @@ enum {
   FLEET_START_MS = 30000,        // `btn run` sent and no run started this long: the app refused it
   FLEET_ANSWER_MS = 2500,        // after the last intent finished, wait this long for its `answer` lines
   FLEET_GAP_MS = 3000,           // between two intents of a series: the app wraps up the last run first
+  // After a run the app says it is idle before it takes a new one: it still wraps up (release, home, reset, stream
+  // off) and its `ui` lines may stop for a moment. So between two intents of a series, and for a first intent right
+  // after the last command ended, `btn run` waits until the app has been linked and idle this long without a break
+  // (PB5 2026-12-22: a press 3 s after a stop was ignored, one 40 s later ran). 20 s from manina's docs
+  // (https://manina.ai/docs/cli): "While the iPhone app drives the phone, and for about 20 seconds after, pointer and
+  // keyboard commands fail with `busy: the app is using the phone`". Longer than SW_STALE_MS: the app's `ui` lines
+  // (every 5 s) keep it alive through the settle; FLEET_IDLE_WAIT_MS still bounds the whole wait.
+  FLEET_SETTLE_MS = 20000,
+  FLEET_START_RETRY_MS = 15000,  // `btn run` sent, the app idle and no run this long: press once more (still
+                                 // FLEET_START_MS from the first press to fail)
   FLEET_TIMEOUT_DEFAULT_S = 900, // one intent's limit unless the command sets timeout_s
   FLEET_TIMEOUT_MAX_S = 3600,
   FLEET_LINE_GAP_MS = 100,       // between two console lines unless gap_ms says otherwise: iOS drops keys sent
@@ -89,6 +99,13 @@ typedef struct {
   bool stop_on_failure;
   uint32_t timeout_ms;
   uint32_t at;        // when the current state began
+  bool settle;        // the first intent waits for FLEET_SETTLE_MS too (the last command ended just before)
+  bool resent;        // the current intent's `btn run` went a second time (FLEET_START_RETRY_MS)
+  // The app linked, sending its state and running nothing since calm_at, without a break (FLEET_SETTLE_MS).
+  bool calm;
+  uint32_t calm_at;
+  bool ended;         // a command ended since boot, at ended_at
+  uint32_t ended_at;
   bool cancel;        // the server cancelled the command
   char answer[FLEET_ANSWER_MAX + 1];
   bool report;        // something the server should hear about (fleet_take_report)
