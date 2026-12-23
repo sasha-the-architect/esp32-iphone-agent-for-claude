@@ -42,6 +42,15 @@ enum {
   FLEET_SETTLE_MS = 20000,
   FLEET_START_RETRY_MS = 15000,  // `btn run` sent, the app idle and no run this long: press once more (still
                                  // FLEET_START_MS from the first press to fail)
+  // A running intent whose app has said idle this long, first to last `ui` line without a break, is over although no
+  // finish line came. The app sends that line once, without a reply, and 5 s later at most replaces it with idle for
+  // good (PB5 2026-12-21, c863b785: ten more minutes "busy", then "timed out"). Idle repeats every 5 s, so 8 s takes a
+  // third line (or the second, if one between was lost): 10 to 15 s after the run ended. More than one 5 s period, so
+  // a blip of two lines is not enough; not 10 s, which a line a little early would miss.
+  FLEET_LOST_END_MS = 8000,
+  // An answer came but nothing yet says the run is over: the intent's limit waits this much longer, for the app's next
+  // idle line (5 s at most, one or two may be lost) or its silence (SW_STALE_MS). Run lines that go on still end there.
+  FLEET_ANSWERED_MS = 20000,
   FLEET_TIMEOUT_DEFAULT_S = 900, // one intent's limit unless the command sets timeout_s
   FLEET_TIMEOUT_MAX_S = 3600,
   FLEET_LINE_GAP_MS = 100,       // between two console lines unless gap_ms says otherwise: iOS drops keys sent
@@ -101,7 +110,8 @@ typedef struct {
   uint32_t at;        // when the current state began
   bool settle;        // the first intent waits for FLEET_SETTLE_MS too (the last command ended just before)
   bool resent;        // the current intent's `btn run` went a second time (FLEET_START_RETRY_MS)
-  // The app linked, sending its state and running nothing since calm_at, without a break (FLEET_SETTLE_MS).
+  // The app linked, sending its state and running nothing since calm_at, without a break (FLEET_SETTLE_MS,
+  // FLEET_LOST_END_MS).
   bool calm;
   uint32_t calm_at;
   bool ended;         // a command ended since boot, at ended_at

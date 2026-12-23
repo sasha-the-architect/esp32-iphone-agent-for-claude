@@ -899,6 +899,278 @@ static void test_a455ce19(void) {
   CHECK(!strcmp(st, "running"));
 }
 
+// ---- a lost finish line (fleet link v15) ----
+
+// The finish lines as the app sends them: a run's last state with mood, text and `f` changed, so `p` stays `running`.
+static const char *APP_DONE = "{\"m\":\"success\",\"p\":\"running\",\"s\":9,\"l\":20,\"t\":\"Done\",\"f\":true,\"e\":42}";
+static const char *APP_FAIL = "{\"m\":\"failure\",\"p\":\"running\",\"s\":9,\"l\":20,\"t\":\"No button\",\"f\":true,\"e\":42}";
+static const char *APP_STOP = "{\"m\":\"idle\",\"p\":\"running\",\"s\":9,\"l\":20,\"t\":\"Stopped\",\"f\":true,\"e\":42}";
+
+// A command started at 0 and its first intent seen running at 1000.
+static void lost_start(fleet *f, const char *json) {
+  fleet_cmd c;
+  char line[48], err[160], st[16], res[1024];
+  ready(f, 0);
+  cmd(&c, json);
+  CHECK(fleet_start(f, &c, 0, err, sizeof err));
+  CHECK(fleet_tick(f, 0, line, sizeof line) && !strcmp(line, "btn run 0"));
+  CHECK(fleet_ui_line(f, RUN, 1000));
+  CHECK(f->state == FLEET_RUNNING);
+  fleet_take_report(f, 1000, st, sizeof st, res, sizeof res);
+}
+
+// loop() from `from` up to (not at) `to`, every 100 ms, with the app repeating `ui` every 5 s from `from` (NULL:
+// silent). True if the board sent the app a line; it stops there, or when the running item ended, with the time in *at.
+static bool drive(fleet *f, const char *ui, uint32_t from, uint32_t to, char *line, size_t n, uint32_t *at) {
+  uint8_t was = f->state, cur = f->cur;
+  for (uint32_t t = from; (int32_t)(to - t) > 0; t += 100) {
+    *at = t;
+    if (ui && (uint32_t)(t - from) % 5000 == 0) CHECK(fleet_ui_line(f, ui, t));
+    if (fleet_tick(f, t, line, n)) return true;
+    if (f->state != was || f->cur != cur) return false;
+  }
+  *at = to;
+  return false;
+}
+
+static const char *ONE = "{\"id\":\"l1\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"Morning feed\",\"timeout_s\":60}}";
+
+// PB5 2026-12-21, command c863b785: the app ended the run by itself after 1206 s and sent its answer; the finish line
+// never took effect on the board, which waited for its 1800 s limit, sent `btn stop` and called the run failed.
+static void test_c863b785(void) {
+  fleet f;
+  char line[48], st[16], res[1024];
+  uint32_t at, end = 1000 + 1206200;
+  lost_start(&f, "{\"id\":\"c863b785\",\"command_type\":\"run_intent\",\"payload\":{\"name\":\"Morning feed\",\"timeout_s\":1800}}");
+  CHECK(!drive(&f, RUN, 6000, end, line, sizeof line, &at) && at == end);
+  fleet_answer_line(&f, "75 posts checked and engaged with on TikTok For You feed.", false);
+  uint32_t idle = end + 4000;  // the app's next refresh: plain idle, and nothing else from now on
+  CHECK(!drive(&f, IDLE, idle, end + 600000, line, sizeof line, &at));  // no `btn stop`
+  CHECK(f.state == FLEET_ANSWER && f.items[0].state == FLEET_OK);
+  CHECK(at == idle + 10000 && at - end <= 15000);  // the third idle line, not the limit ten minutes later
+  CHECK(f.items[0].seconds == (idle - 1000) / 1000);  // to the first idle line
+  CHECK(f.items[0].step == 2 && f.items[0].limit == 20);
+  CHECK(!fleet_tick(&f, at + FLEET_ANSWER_MS, line, sizeof line));
+  CHECK(fleet_take_report(&f, at + FLEET_ANSWER_MS, st, sizeof st, res, sizeof res));
+  CHECK(!strcmp(st, "success") && strstr(res, "\"answer\":\"75 posts checked and engaged with on TikTok For You feed.\""));
+  CHECK(!strstr(res, "\"error\"") && !strstr(res, "\"reason\""));
+  CHECK(!fleet_busy(&f));
+}
+
+static void test_lost_finish(void) {
+  fleet f;
+  char line[48], st[16], res[1024];
+  uint32_t at;
+
+  // No answer: how it ended is not known, so it is not called a success.
+  lost_start(&f, ONE);
+  CHECK(!drive(&f, IDLE, 6000, 50000, line, sizeof line, &at));
+  CHECK(at == 16000 && f.items[0].state == FLEET_FAILED && !strcmp(f.items[0].reason, "other"));
+  CHECK(!strcmp(f.items[0].error, "the app went idle without reporting how the run ended"));
+  CHECK(!fleet_tick(&f, at + FLEET_ANSWER_MS, line, sizeof line));
+  CHECK(fleet_take_report(&f, at + FLEET_ANSWER_MS, st, sizeof st, res, sizeof res) && !strcmp(st, "failed"));
+  CHECK(strstr(res, "went idle without reporting") && strstr(res, "\"reason\":\"other\""));
+
+  // A blip of one or two idle lines, with or without an answer, ends nothing; each run line starts the count again.
+  lost_start(&f, ONE);
+  fleet_answer_line(&f, "early", false);
+  for (uint32_t t = 2000; t < 47000; t += 15000) {
+    CHECK(!drive(&f, IDLE, t, t + 9900, line, sizeof line, &at) && f.state == FLEET_RUNNING);
+    CHECK(!drive(&f, RUN, t + 9900, t + 15000, line, sizeof line, &at) && f.state == FLEET_RUNNING);
+  }
+  CHECK(fleet_ui_line(&f, APP_DONE, 47000));
+  CHECK(f.items[0].state == FLEET_OK && f.items[0].seconds == 42);
+
+  // A paused run or one that waits for help is not idle.
+  lost_start(&f, ONE);
+  CHECK(!drive(&f, HELP, 2000, 20000, line, sizeof line, &at) && f.state == FLEET_RUNNING);
+  CHECK(!drive(&f, "{\"m\":\"idle\",\"p\":\"paused\",\"s\":3,\"l\":20}", 20000, 50000, line, sizeof line, &at));
+  CHECK(f.state == FLEET_RUNNING);
+
+  // The answer alone ends nothing: the finish line may still come, and it says how long the run took.
+  lost_start(&f, ONE);
+  fleet_answer_line(&f, "done it", false);
+  CHECK(!drive(&f, NULL, 1100, 5000, line, sizeof line, &at) && f.state == FLEET_RUNNING);
+  CHECK(fleet_ui_line(&f, APP_DONE, 5000));
+  CHECK(f.items[0].state == FLEET_OK && f.items[0].seconds == 42 && f.items[0].step == 9);
+
+  // The app's finish lines end the run at once, also after an idle line; the outcome is theirs.
+  lost_start(&f, ONE);
+  fleet_ui_line(&f, IDLE, 2000);
+  fleet_ui_line(&f, APP_FAIL, 3000);
+  CHECK(f.items[0].state == FLEET_FAILED && !strcmp(f.items[0].error, "No button"));
+  lost_start(&f, ONE);
+  fleet_ui_line(&f, APP_STOP, 3000);
+  CHECK(f.items[0].state == FLEET_FAILED && !strcmp(f.items[0].reason, "stopped"));
+
+  // One idle line, then silence: the stale path, as before. Silence is not idleness.
+  lost_start(&f, ONE);
+  fleet_ui_line(&f, IDLE, 2000);
+  CHECK(!drive(&f, NULL, 2100, 50000, line, sizeof line, &at));
+  CHECK(at == 2000 + SW_STALE_MS && strstr(f.items[0].error, "stopped sending updates"));
+  // Idle on both sides of a silence longer than that, with no tick between: the count starts at the second.
+  lost_start(&f, ONE);
+  fleet_ui_line(&f, IDLE, 2000);
+  fleet_ui_line(&f, IDLE, 2000 + SW_STALE_MS);
+  CHECK(!fleet_tick(&f, 2000 + SW_STALE_MS, line, sizeof line) && f.state == FLEET_RUNNING);
+
+  // Between the press and the first run line idle is normal: pressed again at 15 s, "did not start" at 30 s, as before.
+  fleet_cmd c;
+  char err[160];
+  ready(&f, 0);
+  cmd(&c, ONE);
+  CHECK(fleet_start(&f, &c, 0, err, sizeof err) && fleet_tick(&f, 0, line, sizeof line));
+  CHECK(drive(&f, IDLE, 100, 29000, line, sizeof line, &at));
+  CHECK(at == FLEET_START_RETRY_MS && !strcmp(line, "btn run 0") && f.state == FLEET_STARTING);
+  CHECK(!drive(&f, IDLE, at + 100, 29000, line, sizeof line, &at) && f.state == FLEET_STARTING);
+  fleet_ui_line(&f, RUN, 29000);  // 29 s of idle before it do not count against the run
+  CHECK(!fleet_tick(&f, 29000, line, sizeof line) && f.state == FLEET_RUNNING);
+  fleet_ui_line(&f, IDLE, 30000);
+  CHECK(!fleet_tick(&f, 30000, line, sizeof line) && f.state == FLEET_RUNNING);
+
+  // millis() wraps while the app is idle.
+  lost_start(&f, ONE);
+  uint32_t base = 0u - 5000u;
+  fleet_ui_line(&f, RUN, base - 1000);
+  f.items[0].started_at = base - 1000;
+  CHECK(!drive(&f, IDLE, base, 40000, line, sizeof line, &at));
+  CHECK(at == base + 10000 && f.items[0].state == FLEET_FAILED && f.items[0].seconds == 1);
+}
+
+// The limit (61000 here) while the app already says idle: the end of the run decides, not the limit.
+static void test_lost_finish_limit(void) {
+  fleet f;
+  char line[48];
+  uint32_t at;
+  lost_start(&f, ONE);
+  CHECK(!drive(&f, RUN, 6000, 58000, line, sizeof line, &at));
+  fleet_answer_line(&f, "done it", false);
+  CHECK(!drive(&f, IDLE, 58000, 90000, line, sizeof line, &at));  // no `btn stop` to an idle app
+  CHECK(at == 68000 && f.items[0].state == FLEET_OK);
+
+  // The app runs on after all: the limit holds at once.
+  lost_start(&f, ONE);
+  CHECK(!drive(&f, RUN, 6000, 58000, line, sizeof line, &at));
+  CHECK(!drive(&f, IDLE, 58000, 62000, line, sizeof line, &at) && f.state == FLEET_RUNNING);
+  CHECK(drive(&f, RUN, 62000, 90000, line, sizeof line, &at));
+  CHECK(at == 62000 && !strcmp(line, "btn stop") && !strcmp(f.items[0].reason, "timeout"));
+
+  // Cancelled while it waits: as any running intent.
+  lost_start(&f, ONE);
+  CHECK(!drive(&f, IDLE, 6000, 9000, line, sizeof line, &at));
+  fleet_cancel(&f);
+  CHECK(fleet_tick(&f, 9000, line, sizeof line) && !strcmp(line, "btn stop") && !strcmp(f.items[0].reason, "cancelled"));
+}
+
+// The finish line lost and the app silent soon after (suspended, or its `ui` lines lost too): its answer still says the
+// run was done.
+static void test_lost_finish_quiet(void) {
+  fleet f;
+  char line[48], st[16], res[1024];
+  uint32_t at;
+  for (int idles = 0; idles <= 2; idles++) {
+    for (int answered = 0; answered <= 1; answered++) {
+      lost_start(&f, ONE);
+      CHECK(!drive(&f, RUN, 6000, 12000, line, sizeof line, &at));  // the last run line at 11000
+      if (answered) fleet_answer_line(&f, "done it", false);
+      uint32_t last = 11000;
+      for (int i = 0; i < idles; i++) CHECK(fleet_ui_line(&f, IDLE, last = 15000 + 5000 * i));
+      CHECK(!drive(&f, NULL, last + 100, 60000, line, sizeof line, &at));
+      CHECK(at == last + SW_STALE_MS && f.state == FLEET_ANSWER);
+      fleet_tick(&f, at + FLEET_ANSWER_MS, line, sizeof line);
+      CHECK(fleet_take_report(&f, at + FLEET_ANSWER_MS, st, sizeof st, res, sizeof res));
+      if (answered) {
+        CHECK(f.items[0].state == FLEET_OK && !strcmp(st, "success"));
+        CHECK(strstr(res, "\"answer\":\"done it\"") && !strstr(res, "\"error\""));
+        CHECK(f.items[0].seconds == (idles ? 14 : 10));  // to the first idle line, else the last line; not the silence
+      } else {
+        CHECK(f.items[0].state == FLEET_FAILED && !strcmp(st, "failed") && strstr(res, "stopped sending updates"));
+        CHECK(!strcmp(f.items[0].reason, "other"));
+      }
+    }
+  }
+  // In a series the rest is not skipped for it.
+  lost_start(&f, "{\"id\":\"l5\",\"command_type\":\"run_intents\",\"payload\":{\"names\":[\"Morning feed\",\"Post draft\"]}}");
+  fleet_answer_line(&f, "first", false);
+  CHECK(!drive(&f, NULL, 1100, 60000, line, sizeof line, &at));
+  CHECK(at == 1000 + SW_STALE_MS && f.items[0].state == FLEET_OK && f.cur == 1 && f.state == FLEET_WAIT_IDLE);
+}
+
+// The limit (61000) between the answer and the app's first idle line: the run was done in time.
+static void test_lost_finish_answer_limit(void) {
+  fleet f;
+  char line[48];
+  uint32_t at;
+  lost_start(&f, ONE);
+  CHECK(!drive(&f, RUN, 6000, 60000, line, sizeof line, &at));
+  fleet_answer_line(&f, "done it", false);
+  CHECK(!drive(&f, NULL, 60000, 62000, line, sizeof line, &at) && f.state == FLEET_RUNNING);
+  CHECK(!drive(&f, IDLE, 62000, 90000, line, sizeof line, &at));  // no `btn stop`
+  CHECK(at == 72000 && f.items[0].state == FLEET_OK && f.items[0].seconds == 61);
+
+  // The finish line itself, late: it still decides.
+  lost_start(&f, ONE);
+  CHECK(!drive(&f, RUN, 6000, 60000, line, sizeof line, &at));
+  fleet_answer_line(&f, "done it", false);
+  CHECK(!drive(&f, NULL, 60000, 63000, line, sizeof line, &at));
+  fleet_ui_line(&f, APP_DONE, 63000);
+  CHECK(f.items[0].state == FLEET_OK && f.items[0].seconds == 42);
+
+  // Silence after the answer, over the limit; also with a last idle line so late that the grace is over by then.
+  lost_start(&f, ONE);
+  CHECK(!drive(&f, RUN, 6000, 60000, line, sizeof line, &at));
+  fleet_answer_line(&f, "done it", false);
+  fleet_ui_line(&f, RUN, 60900);
+  CHECK(!drive(&f, NULL, 61000, 99000, line, sizeof line, &at));
+  CHECK(at == 60900 + SW_STALE_MS && f.items[0].state == FLEET_OK);
+  lost_start(&f, ONE);
+  CHECK(!drive(&f, RUN, 6000, 60000, line, sizeof line, &at));
+  fleet_answer_line(&f, "done it", false);
+  fleet_ui_line(&f, IDLE, 70000);
+  CHECK(!drive(&f, NULL, 70000, 99000, line, sizeof line, &at));
+  CHECK(at == 70000 + SW_STALE_MS && f.items[0].state == FLEET_OK && f.items[0].seconds == 69);
+
+  // Run lines that go on after an answer: the limit holds, only later.
+  lost_start(&f, ONE);
+  fleet_answer_line(&f, "early", false);
+  CHECK(drive(&f, RUN, 6000, 120000, line, sizeof line, &at));
+  CHECK(at == 61000 + FLEET_ANSWERED_MS && !strcmp(line, "btn stop") && !strcmp(f.items[0].reason, "timeout"));
+}
+
+static void test_lost_finish_series(void) {
+  fleet f;
+  char line[48], st[16], res[1024];
+  uint32_t at;
+  // The first ends by its answer; the second is pressed after the settle, counted from the first idle line.
+  lost_start(&f, "{\"id\":\"l2\",\"command_type\":\"run_intents\",\"payload\":{\"names\":[\"Morning feed\",\"Post draft\"]}}");
+  fleet_answer_line(&f, "first", false);
+  CHECK(!drive(&f, IDLE, 6000, 60000, line, sizeof line, &at));
+  CHECK(at == 16000 && f.items[0].state == FLEET_OK && f.cur == 1 && f.state == FLEET_WAIT_IDLE);
+  fleet_ui_line(&f, APP_DONE, 16100);  // the finish line after all: the second has not begun
+  CHECK(f.state == FLEET_WAIT_IDLE && f.items[1].state == FLEET_PENDING);
+  fleet_ui_line(&f, IDLE, 16200);
+  CHECK(drive(&f, IDLE, 21000, 60000, line, sizeof line, &at));
+  CHECK(at == 6000 + FLEET_SETTLE_MS && !strcmp(line, "btn run 1"));
+  // The first's answer is not the second's: without one of its own the second did not end well.
+  fleet_ui_line(&f, RUN, 27000);
+  CHECK(!drive(&f, IDLE, 32000, 60000, line, sizeof line, &at));
+  CHECK(at == 42000 && f.items[1].state == FLEET_FAILED);
+  fleet_tick(&f, at + FLEET_ANSWER_MS, line, sizeof line);
+  CHECK(fleet_take_report(&f, at + FLEET_ANSWER_MS, st, sizeof st, res, sizeof res) && !strcmp(st, "failed"));
+  CHECK(!strstr(res, "\"answer\""));
+
+  // Without an answer it counts as a failure: stop_on_failure (the default) skips the rest, false goes on.
+  lost_start(&f, "{\"id\":\"l3\",\"command_type\":\"run_intents\",\"payload\":{\"names\":[\"Morning feed\",\"Post draft\"]}}");
+  CHECK(!drive(&f, IDLE, 6000, 60000, line, sizeof line, &at));
+  CHECK(f.items[0].state == FLEET_FAILED && f.items[1].state == FLEET_SKIPPED && f.state == FLEET_ANSWER);
+  fleet_ui_line(&f, APP_DONE, at + 100);  // too late to change it
+  CHECK(f.items[0].state == FLEET_FAILED && f.state == FLEET_ANSWER);
+  lost_start(&f, "{\"id\":\"l4\",\"command_type\":\"run_intents\",\"payload\":{\"names\":[\"Morning feed\",\"Post draft\"],"
+                 "\"stop_on_failure\":false}}");
+  CHECK(!drive(&f, IDLE, 6000, 60000, line, sizeof line, &at));
+  CHECK(f.items[0].state == FLEET_FAILED && f.cur == 1 && f.state == FLEET_WAIT_IDLE);
+}
+
 int main(void) {
   test_parse();
   test_ready_reasons();
@@ -916,6 +1188,12 @@ int main(void) {
   test_settle();
   test_resend();
   test_a455ce19();
+  test_c863b785();
+  test_lost_finish();
+  test_lost_finish_limit();
+  test_lost_finish_quiet();
+  test_lost_finish_answer_limit();
+  test_lost_finish_series();
   if (fails) { printf("%d fleet checks failed\n", fails); return 1; }
   puts("fleet: all tests passed");
   return 0;

@@ -120,6 +120,17 @@ app idle, is sent once more; the intent still fails 30 s after the first press. 
 again. Between two intents of a series the board can now take up to about 90 s (the dashboard's overrun allowance
 counts 95 s per intent).
 
+Since v15 the board notices the end of a run whose finish line was lost. The app sends that line once and then only
+says it is idle; a board that missed it stayed "busy with a command" until the intent's limit and reported `timed out`
+(PB5 2026-12-21: ten minutes, for a run that was done). Now a running intent also ends when the app has said it is idle
+for 8 s without a break, in practice 10 to 15 s after the run ended: `ok` when the app sent an answer for it (it does
+so only for a run that was done), else `failed` with "the app went idle without reporting how the run ended", `reason`
+`other`. That failure can be a run that was done but had no answer, one that failed, or one stopped on the phone.
+`seconds` then counts to the app's first idle line.
+An app that goes quiet (no `ui` line for 15 s) after its answer ends the intent `ok` too; without an answer it is
+`failed` with "the app stopped sending updates ...", as before. And once an answer is there the intent's limit waits up
+to 20 s for the app to say it is idle, so a run done just before its limit is not reported `timed out`.
+
 ### Since v14: the click guard, `apaudio`, what a session was
 
 All three commands work from the dashboard's console (`board` lines), the app's link, a paired computer and USB serial.
@@ -270,8 +281,8 @@ phone (a code, a payment confirm); the run keeps waiting until it is answered or
   - The board's: `timeout` (the intent's `timeout_s`), `stopped` (stopped on the phone and the app sent no code),
     `not_offered` (the name is not among the app's quick intents), `cancelled` (from the dashboard: the running
     intent and those it never got to), `other` (everything else: a failed run without a code, the app did not start
-    it or went quiet, its link dropped, the pointer is not connected, the phone stayed busy, two intents of one
-    name).
+    it, went quiet, or went idle without saying how the run ended (v15), its link dropped, the
+    pointer is not connected, the phone stayed busy, two intents of one name).
   - An intent skipped after an earlier failure has no `reason` (the failed one before it has).
 - `log` (failed runs only): the newest lines of the app's debug log during the command, one per line (`\n` after
   each). The board keeps the newest 2 KB of the app's `log` lines (each cut to 240 bytes) from the command's start
