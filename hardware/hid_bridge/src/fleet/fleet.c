@@ -463,7 +463,25 @@ bool fleet_tick(fleet *f, uint32_t now, char *out, size_t n) {
       }
       return false;
     case FLEET_RUNNING:
-      if (after(now, it->started_at, f->timeout_ms)) {
+      // The app said idle, and only idle, for FLEET_LOST_END_MS: the run is over and its finish line was lost. An
+      // answer comes only from a run that was done; without one, how it ended is not known. Measured between the
+      // app's lines, not up to now: one stray idle line and a gap after it end nothing.
+      if (f->calm && after(f->sw.ui_at, f->calm_at, FLEET_LOST_END_MS)) {
+        it->seconds = (f->calm_at - it->started_at) / 1000;
+        if (f->answer[0]) item_done(f, now, true, NULL, NULL);
+        else item_done(f, now, false, "the app went idle without reporting how the run ended", "other");
+        return false;
+      }
+      // Quiet after its answer (suspended, or its lines are lost): the run was done all the same. Before the limit, which
+      // may have passed while the app was silent. It lasted to the first idle line, or else to the last line we got.
+      if (f->answer[0] && !sw_alive(&f->sw, now)) {
+        it->seconds = ((f->sw.ui.phase == SW_STANDBY ? f->calm_at : f->sw.ui_at) - it->started_at) / 1000;
+        item_done(f, now, true, NULL, NULL);
+        return false;
+      }
+      // While the app says idle the limit waits: the next lines end the run above, or it runs on (or goes quiet). After
+      // an answer it waits too, but not for ever.
+      if (!f->calm && after(now, it->started_at, f->timeout_ms + (f->answer[0] ? FLEET_ANSWERED_MS : 0))) {
         snprintf(why, sizeof why, "timed out after %lu s", (unsigned long)(f->timeout_ms / 1000));
         item_done(f, now, false, why, "timeout");
         return say(out, n, "btn stop");
